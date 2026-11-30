@@ -340,6 +340,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
+  readonly instanceToken: object | undefined;
   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
   readonly openedWithLinkedEnvironments: boolean | null | undefined;
   readonly linkedEnvironmentsByThread: ReadonlyMap<ThreadId, boolean | null>;
@@ -3394,7 +3395,24 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
-              if (live !== undefined) yield* releaseForLinkedEnvironments(live);
+              if (
+                live !== undefined &&
+                live.instanceToken !== undefined &&
+                registry.getInstanceToken !== undefined
+              ) {
+                const currentToken = yield* registry.getInstanceToken(live.runtime.instanceId);
+                if (currentToken !== live.instanceToken) {
+                  yield* releaseEntry({
+                    providerSessionId: live.runtime.providerSessionId,
+                    reason: "idle_timeout",
+                    detail: "Provider instance was replaced; reopening the provider session.",
+                  }).pipe(logReleaseFailure(live.runtime.providerSessionId));
+                }
+              }
+              const liveAfterInstanceCheck = (yield* Ref.get(sessions)).get(key);
+              if (liveAfterInstanceCheck !== undefined) {
+                yield* releaseForLinkedEnvironments(liveAfterInstanceCheck);
+              }
               const existing = (yield* Ref.get(sessions)).get(key);
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
@@ -3415,6 +3433,10 @@ export const layerWithOptions = (
                 return existing.exposedRuntime;
               }
 
+              const instanceToken =
+                registry.getInstanceToken === undefined
+                  ? undefined
+                  : yield* registry.getInstanceToken(input.modelSelection.instanceId);
               const adapter = yield* registry.get(input.modelSelection.instanceId).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -3504,6 +3526,7 @@ export const layerWithOptions = (
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
+                instanceToken,
                 openedWithLinkedEnvironments,
                 linkedEnvironmentsByThread: new Map(),
                 mcpCredentialIdByThread:

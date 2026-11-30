@@ -397,6 +397,50 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("keeps the live instance when only idle compaction config overrides change", () =>
+    Effect.gen(function* () {
+      let closed = 0;
+      const driver: typeof CodexDriver = {
+        ...CodexDriver,
+        create: (input) =>
+          Effect.gen(function* () {
+            const instance = yield* CodexDriver.create(input);
+            yield* Effect.addFinalizer(() => Effect.sync(() => closed++));
+            return instance;
+          }),
+      };
+      const instanceId = ProviderInstanceId.make("account-idle");
+      const entry = {
+        driver: CodexDriver.driverKind,
+        enabled: false,
+        displayName: "Account Idle",
+        config: {},
+      };
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [driver],
+        configMap: { [instanceId]: entry },
+      });
+      const instance = yield* registry.getInstance(instanceId);
+
+      yield* mutator.reconcile({
+        [instanceId]: {
+          ...entry,
+          config: {
+            idleCompaction: "beforeCacheExpires",
+            idleCompactionDelayMinutes: "15",
+            idleCompactionMinTokens: "0",
+          },
+        },
+      });
+      expect(closed).toBe(0);
+      expect(yield* registry.getInstance(instanceId)).toBe(instance);
+
+      yield* mutator.reconcile({ [instanceId]: { ...entry, config: {} } });
+      expect(closed).toBe(0);
+      expect(yield* registry.getInstance(instanceId)).toBe(instance);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("restores the default Pi name after clearing a saved custom label", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("pi-account");

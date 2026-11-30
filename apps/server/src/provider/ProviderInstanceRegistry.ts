@@ -70,14 +70,39 @@ interface RegistryState {
 const entryEqual = (a: ProviderInstanceConfig, b: ProviderInstanceConfig): boolean =>
   Equal.equals(a, b);
 
+// Idle compaction overrides are read live from ServerSettingsService, so editing them must
+// not tear down the running provider instance or interrupt active turns.
+const LIVE_READ_CONFIG_KEYS = new Set([
+  "idleCompaction",
+  "idleCompactionDelayMinutes",
+  "idleCompactionMinTokens",
+]);
+
+const withoutLiveReadConfig = (config: ProviderInstanceConfig["config"]) => {
+  if (
+    config === undefined ||
+    config === null ||
+    typeof config !== "object" ||
+    Array.isArray(config)
+  ) {
+    return config;
+  }
+  const entries = Object.entries(config).filter(([key]) => !LIVE_READ_CONFIG_KEYS.has(key));
+  return entries.length === 0 ? undefined : Object.fromEntries(entries);
+};
+
 const withoutPresentation = ({
   displayName: _displayName,
   accentColor: _accentColor,
   usageAccess: _usageAccess,
+  config,
   ...runtime
-}: ProviderInstanceConfig) => runtime;
+}: ProviderInstanceConfig) => {
+  const runtimeConfig = withoutLiveReadConfig(config);
+  return runtimeConfig === undefined ? runtime : { ...runtime, config: runtimeConfig };
+};
 
-// Labels and the usage access grant must not stop the instance's sessions; drivers read the grant live.
+// Labels, usage access grants, and live-read idle compaction settings must not stop active sessions.
 const runtimeEqual = (a: ProviderInstanceConfig, b: ProviderInstanceConfig): boolean =>
   Equal.equals(withoutPresentation(a), withoutPresentation(b));
 

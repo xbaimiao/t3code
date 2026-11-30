@@ -45,6 +45,8 @@ export interface ProviderAdapterRegistryV2Shape {
   readonly get: (
     instanceId: ProviderInstanceId,
   ) => Effect.Effect<ProviderAdapter.ProviderAdapterV2["Service"], ProviderAdapterRegistryV2Error>;
+  /** Opaque identity of the current live provider instance; changes when the instance is rebuilt. */
+  readonly getInstanceToken?: (instanceId: ProviderInstanceId) => Effect.Effect<object | undefined>;
   readonly list: () => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
   readonly getMetadata?: (instanceId: ProviderInstanceId) => Effect.Effect<
     {
@@ -150,6 +152,11 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
           }),
         );
       }),
+      getInstanceToken: Effect.fn("ProviderAdapterRegistryV2.getInstanceToken")(
+        function (instanceId) {
+          return instances.getInstance(instanceId);
+        },
+      ),
       list: Effect.fn("ProviderAdapterRegistryV2.list")(function () {
         return instances.listInstances.pipe(
           Effect.map((available) => available.map((instance) => instance.instanceId)),
