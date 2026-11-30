@@ -141,8 +141,10 @@ export function idleCompactionWindow(
     .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage !== undefined)
     .map((turn) => turn.tokenUsage!)
     .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+  // Claude and Codex store token counts on providerTurns; Antigravity (ACP) stores them on providerThread.contextUsage.
+  const usedTokens = usages[0]?.usedTokens ?? providerThread.contextUsage?.usedTokens ?? 0;
   const minTokens = options?.minTokens ?? DEFAULT_IDLE_COMPACTION_MIN_TOKENS;
-  if (minTokens > 0 && (usages[0]?.usedTokens ?? 0) < minTokens) return null;
+  if (minTokens > 0 && usedTokens < minTokens) return null;
 
   const customDelayMinutes = options?.delayMinutes ?? null;
   if (customDelayMinutes !== null) {

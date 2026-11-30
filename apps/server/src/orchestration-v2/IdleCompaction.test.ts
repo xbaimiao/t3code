@@ -212,10 +212,15 @@ describe("idleCompactionWindow", () => {
     const agInstance = ProviderInstanceId.make("antigravity");
     antigravity.thread = { ...antigravity.thread, providerInstanceId: agInstance };
     antigravity.runs = antigravity.runs.map((run) => ({ ...run, providerInstanceId: agInstance }));
+    // Antigravity (ACP) records token usage on providerThread.contextUsage rather than providerTurns.
+    antigravity.providerTurns = antigravity.providerTurns.map(
+      ({ tokenUsage: _unused, ...turn }) => turn,
+    );
     antigravity.providerThreads = antigravity.providerThreads.map((pt) => ({
       ...pt,
       driver: ProviderDriverKind.make("antigravity"),
       providerInstanceId: agInstance,
+      contextUsage: { usedTokens: 120_000, maxTokens: 1_048_576 },
     }));
 
     // Auto mode falls back to 4 minutes after completedAt for Antigravity.
@@ -225,6 +230,9 @@ describe("idleCompactionWindow", () => {
       startMs: NOW_MS + 4 * MINUTE_MS,
       endMs: NOW_MS + 4 * MINUTE_MS + CUSTOM_DELAY_GRACE_MS,
     });
+
+    // Respects minTokens against providerThread.contextUsage when providerTurns lack tokenUsage.
+    expect(idleCompactionWindow(antigravity, NOW_MS, { minTokens: 150_000 })).toBeNull();
 
     // Custom delay overrides the auto timing.
     const customWindow = idleCompactionWindow(antigravity, NOW_MS, { delayMinutes: 12 });
