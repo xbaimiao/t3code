@@ -17,9 +17,13 @@ import {
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
 import {
+  DEFAULT_IDLE_COMPACTION_MIN_TOKENS,
   DEFAULT_UNIFIED_SETTINGS,
   type DiffLayout,
+  MAX_IDLE_COMPACTION_DELAY_MINUTES,
+  MAX_IDLE_COMPACTION_MIN_TOKENS,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  MIN_IDLE_COMPACTION_DELAY_MINUTES,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   type ResponseStreamingMode,
   type QuitConfirmationMode,
@@ -1862,6 +1866,127 @@ const IDLE_COMPACTION_MODE_LABELS: Record<IdleCompactionMode, string> = {
   off: msg("Never", { $context: "idle thread compaction mode" }),
 };
 
+function IdleCompactionDelayInput({
+  value,
+  onCommit,
+}: {
+  value: number | null;
+  onCommit: (minutes: number | null) => void;
+}) {
+  const gt = useGT();
+  const formatted = value === null ? "" : String(value);
+  const [stored, setStored] = useState(() => ({ source: formatted, draft: formatted }));
+  const draft = stored.source === formatted ? stored.draft : formatted;
+  if (stored.source !== formatted) {
+    setStored({ source: formatted, draft: formatted });
+  }
+
+  const commit = () => {
+    const trimmed = draft.trim();
+    if (trimmed === "") {
+      setStored({ source: formatted, draft: "" });
+      if (value !== null) onCommit(null);
+      return;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (
+      !Number.isFinite(parsed) ||
+      !/^\d+$/.test(trimmed) ||
+      parsed < MIN_IDLE_COMPACTION_DELAY_MINUTES ||
+      parsed > MAX_IDLE_COMPACTION_DELAY_MINUTES
+    ) {
+      setStored({ source: formatted, draft: formatted });
+      return;
+    }
+    setStored({ source: formatted, draft: String(parsed) });
+    if (parsed !== value) onCommit(parsed);
+  };
+
+  return (
+    <Input
+      size="sm"
+      type="number"
+      min={MIN_IDLE_COMPACTION_DELAY_MINUTES}
+      max={MAX_IDLE_COMPACTION_DELAY_MINUTES}
+      placeholder={gt("Auto")}
+      className="w-full sm:w-28"
+      value={draft}
+      onChange={(event) => setStored({ source: formatted, draft: event.target.value })}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Enter") commit();
+        if (event.key === "Escape" && draft !== formatted) {
+          event.preventDefault();
+          event.stopPropagation();
+          setStored({ source: formatted, draft: formatted });
+        }
+      }}
+      aria-label={gt("Idle compaction delay in minutes")}
+    />
+  );
+}
+
+function IdleCompactionMinTokensInput({
+  value,
+  onCommit,
+}: {
+  value: number;
+  onCommit: (tokens: number) => void;
+}) {
+  const gt = useGT();
+  const formatted = String(value);
+  const [stored, setStored] = useState(() => ({ source: formatted, draft: formatted }));
+  const draft = stored.source === formatted ? stored.draft : formatted;
+  if (stored.source !== formatted) {
+    setStored({ source: formatted, draft: formatted });
+  }
+
+  const commit = () => {
+    const trimmed = draft.trim();
+    if (trimmed === "") {
+      setStored({ source: formatted, draft: formatted });
+      return;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (
+      !Number.isFinite(parsed) ||
+      !/^\d+$/.test(trimmed) ||
+      parsed < 0 ||
+      parsed > MAX_IDLE_COMPACTION_MIN_TOKENS
+    ) {
+      setStored({ source: formatted, draft: formatted });
+      return;
+    }
+    setStored({ source: formatted, draft: String(parsed) });
+    if (parsed !== value) onCommit(parsed);
+  };
+
+  return (
+    <Input
+      size="sm"
+      type="number"
+      min={0}
+      max={MAX_IDLE_COMPACTION_MIN_TOKENS}
+      step={10_000}
+      className="w-full sm:w-32"
+      value={draft}
+      onChange={(event) => setStored({ source: formatted, draft: event.target.value })}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Enter") commit();
+        if (event.key === "Escape" && draft !== formatted) {
+          event.preventDefault();
+          event.stopPropagation();
+          setStored({ source: formatted, draft: formatted });
+        }
+      }}
+      aria-label={gt("Idle compaction minimum tokens")}
+    />
+  );
+}
+
 function ScopedCompactIdleThreadsRow() {
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -1872,63 +1997,128 @@ function ScopedCompactIdleThreadsRow() {
   const idleCompaction = scopedIdleCompaction(targets.length > 0 ? targets : [{ settings }]);
 
   return (
-    <SettingsRow
-      serverScoped
-      settingKeys={["idleCompaction", "compactIdleThreads"]}
-      mixed={idleCompaction.mixed}
-      {...setting("compact-idle-threads")}
-      description={gt(
-        "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this.",
-      )}
-      resetAction={
-        globalIdleCompaction(settings) !== globalIdleCompaction(DEFAULT_UNIFIED_SETTINGS) ? (
-          <SettingResetButton
-            ariaLabel={gt("Reset compact idle threads to default")}
-            onClick={() =>
-              updateSettings({ idleCompaction: globalIdleCompaction(DEFAULT_UNIFIED_SETTINGS) })
-            }
-          />
-        ) : null
-      }
-      control={
-        <Select
-          value={idleCompaction.mixed ? null : globalIdleCompaction(settings)}
-          onValueChange={(value) => {
-            const mode = IDLE_COMPACTION_MODES.find((candidate) => candidate.value === value);
-            if (mode) updateSettings({ idleCompaction: mode.value });
-          }}
-        >
-          <SelectTrigger
-            size="sm"
-            className="w-full sm:w-56"
-            aria-label={gt("Compact idle threads")}
-          >
-            <SelectValue>
-              {(value: string | null) =>
-                value === null
-                  ? gt("Mixed")
-                  : IDLE_COMPACTION_MODES.some((mode) => mode.value === value)
-                    ? messages(IDLE_COMPACTION_MODE_LABELS[value as IdleCompactionMode])
-                    : undefined
+    <>
+      <SettingsRow
+        serverScoped
+        settingKeys={["idleCompaction", "compactIdleThreads"]}
+        mixed={idleCompaction.mixed}
+        {...setting("compact-idle-threads")}
+        description={gt(
+          "When to compact an idle Claude, Codex, or Antigravity thread: after you return, before its prompt cache expires, or never. Each provider can override this.",
+        )}
+        resetAction={
+          globalIdleCompaction(settings) !== globalIdleCompaction(DEFAULT_UNIFIED_SETTINGS) ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset compact idle threads to default")}
+              onClick={() =>
+                updateSettings({ idleCompaction: globalIdleCompaction(DEFAULT_UNIFIED_SETTINGS) })
               }
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            {IDLE_COMPACTION_MODES.map((mode) => (
-              <SelectItem
-                hideIndicator
-                key={mode.value}
-                value={mode.value}
-                // A server from before modes has only the on/off switch, so it cannot store "Never".
-                disabled={mode.value === "off" && !idleCompaction.neverAvailable}
-              >
-                {messages(IDLE_COMPACTION_MODE_LABELS[mode.value])}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      }
-    />
+            />
+          ) : null
+        }
+        control={
+          <Select
+            value={idleCompaction.mixed ? null : globalIdleCompaction(settings)}
+            onValueChange={(value) => {
+              const mode = IDLE_COMPACTION_MODES.find((candidate) => candidate.value === value);
+              if (mode) updateSettings({ idleCompaction: mode.value });
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-full sm:w-56"
+              aria-label={gt("Compact idle threads")}
+            >
+              <SelectValue>
+                {(value: string | null) =>
+                  value === null
+                    ? gt("Mixed")
+                    : IDLE_COMPACTION_MODES.some((mode) => mode.value === value)
+                      ? messages(IDLE_COMPACTION_MODE_LABELS[value as IdleCompactionMode])
+                      : undefined
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {IDLE_COMPACTION_MODES.map((mode) => (
+                <SelectItem
+                  hideIndicator
+                  key={mode.value}
+                  value={mode.value}
+                  // A server from before modes has only the on/off switch, so it cannot store "Never".
+                  disabled={mode.value === "off" && !idleCompaction.neverAvailable}
+                >
+                  {messages(IDLE_COMPACTION_MODE_LABELS[mode.value])}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["idleCompactionDelayMinutes"]}
+        {...setting("idle-compaction-delay")}
+        description={gt(
+          "Minutes after the last reply to compact before the cache expires (1-1440). Leave empty to use Claude's cache expiry, or 4 minutes for Codex and Antigravity.",
+        )}
+        resetAction={
+          settings.idleCompactionDelayMinutes !==
+          DEFAULT_UNIFIED_SETTINGS.idleCompactionDelayMinutes ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset idle compaction delay to default")}
+              onClick={() =>
+                updateSettings({
+                  idleCompactionDelayMinutes: DEFAULT_UNIFIED_SETTINGS.idleCompactionDelayMinutes,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <div className="flex shrink-0 items-center gap-2">
+            <IdleCompactionDelayInput
+              value={settings.idleCompactionDelayMinutes}
+              onCommit={(minutes) => updateSettings({ idleCompactionDelayMinutes: minutes })}
+            />
+            <span className="text-xs text-muted-foreground">
+              <T>minutes</T>
+            </span>
+          </div>
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["idleCompactionMinTokens"]}
+        {...setting("idle-compaction-min-tokens")}
+        description={gt(
+          "Minimum context tokens required before idle compaction runs (default 100,000). Set to 0 for no limit.",
+        )}
+        resetAction={
+          settings.idleCompactionMinTokens !== DEFAULT_IDLE_COMPACTION_MIN_TOKENS ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset idle compaction minimum tokens to default")}
+              onClick={() =>
+                updateSettings({
+                  idleCompactionMinTokens: DEFAULT_IDLE_COMPACTION_MIN_TOKENS,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <div className="flex shrink-0 items-center gap-2">
+            <IdleCompactionMinTokensInput
+              value={settings.idleCompactionMinTokens}
+              onCommit={(tokens) => updateSettings({ idleCompactionMinTokens: tokens })}
+            />
+            <span className="text-xs text-muted-foreground">
+              <T>tokens</T>
+            </span>
+          </div>
+        }
+      />
+    </>
   );
 }
 

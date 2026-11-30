@@ -104,6 +104,9 @@ const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
   homePath: "",
   shadowHomePath: "",
   launchArgs: "",
+  idleCompaction: "default",
+  idleCompactionDelayMinutes: "",
+  idleCompactionMinTokens: "",
   customModels: [],
   ...overrides,
 });
@@ -116,6 +119,8 @@ const makeClaudeConfig = (overrides: Partial<ClaudeSettings>): ClaudeSettings =>
   launchArgs: "",
   autoCompactWindow: "",
   idleCompaction: "default",
+  idleCompactionDelayMinutes: "",
+  idleCompactionMinTokens: "",
   ...overrides,
 });
 

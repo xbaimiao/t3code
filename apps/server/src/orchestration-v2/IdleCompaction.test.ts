@@ -18,6 +18,8 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -27,7 +29,11 @@ import * as IdleCompactionService from "./IdleCompactionService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
-import { idleCompactionWindow, type IdleCompactionRecords } from "./IdleCompaction.ts";
+import {
+  CUSTOM_DELAY_GRACE_MS,
+  idleCompactionWindow,
+  type IdleCompactionRecords,
+} from "./IdleCompaction.ts";
 
 const NOW_MS = Date.parse("2026-10-19T12:00:00.000Z");
 const MINUTE_MS = 60_000;
@@ -149,15 +155,24 @@ function records(
 }
 
 describe("idleCompactionWindow", () => {
-  it("skips small contexts, unknown expiry, other providers, switched threads, compactions, and side chats", () => {
+  it("skips small contexts, unknown expiry, unsupported providers, switched threads, compactions, and side chats", () => {
     const cache = { cacheExpiresInMs: 60 * MINUTE_MS };
-    expect(idleCompactionWindow(records({ ...cache, usedTokens: 199_999 }), NOW_MS)).toBeNull();
+    expect(idleCompactionWindow(records({ ...cache, usedTokens: 99_999 }), NOW_MS)).toBeNull();
+    expect(idleCompactionWindow(records({ ...cache, usedTokens: 100_000 }), NOW_MS)?.runId).toBe(
+      runId,
+    );
+    // Setting minTokens to 0 removes the token floor even when no token usage was recorded.
+    const noUsage = records(cache);
+    noUsage.providerTurns = [];
+    expect(idleCompactionWindow(noUsage, NOW_MS, { delayMinutes: 5, minTokens: 0 })?.runId).toBe(
+      runId,
+    );
     expect(idleCompactionWindow(records(), NOW_MS)).toBeNull();
-    const codex = records(cache);
-    codex.providerThreads = [
-      { ...codex.providerThreads[0]!, driver: ProviderDriverKind.make("codex") },
+    const cursor = records(cache);
+    cursor.providerThreads = [
+      { ...cursor.providerThreads[0]!, driver: ProviderDriverKind.make("cursor") },
     ];
-    expect(idleCompactionWindow(codex, NOW_MS)).toBeNull();
+    expect(idleCompactionWindow(cursor, NOW_MS)).toBeNull();
     const switched = records(cache);
     switched.thread = { ...switched.thread, providerInstanceId: ProviderInstanceId.make("codex") };
     expect(idleCompactionWindow(switched, NOW_MS)).toBeNull();
@@ -190,6 +205,41 @@ describe("idleCompactionWindow", () => {
       lineage: { ...sideChat.thread.lineage, relationshipToParent: "fork", sideChat: true },
     };
     expect(idleCompactionWindow(sideChat, NOW_MS)).toBeNull();
+  });
+
+  it("supports custom delay minutes and Codex/Antigravity fallback timing", () => {
+    const antigravity = records({ usedTokens: 120_000 });
+    const agInstance = ProviderInstanceId.make("antigravity");
+    antigravity.thread = { ...antigravity.thread, providerInstanceId: agInstance };
+    antigravity.runs = antigravity.runs.map((run) => ({ ...run, providerInstanceId: agInstance }));
+    antigravity.providerThreads = antigravity.providerThreads.map((pt) => ({
+      ...pt,
+      driver: ProviderDriverKind.make("antigravity"),
+      providerInstanceId: agInstance,
+    }));
+
+    // Auto mode falls back to 4 minutes after completedAt for Antigravity.
+    const autoWindow = idleCompactionWindow(antigravity, NOW_MS);
+    expect(autoWindow).toEqual({
+      runId,
+      startMs: NOW_MS + 4 * MINUTE_MS,
+      endMs: NOW_MS + 4 * MINUTE_MS + CUSTOM_DELAY_GRACE_MS,
+    });
+
+    // Custom delay overrides the auto timing.
+    const customWindow = idleCompactionWindow(antigravity, NOW_MS, { delayMinutes: 12 });
+    expect(customWindow).toEqual({
+      runId,
+      startMs: NOW_MS + 12 * MINUTE_MS,
+      endMs: NOW_MS + 12 * MINUTE_MS + CUSTOM_DELAY_GRACE_MS,
+    });
+
+    // Past the grace window, stale threads are skipped.
+    expect(
+      idleCompactionWindow(antigravity, NOW_MS + 12 * MINUTE_MS + CUSTOM_DELAY_GRACE_MS, {
+        delayMinutes: 12,
+      }),
+    ).toBeNull();
   });
 
   it("still compacts while a delegated child thread runs on its own", () => {
@@ -233,8 +283,10 @@ describe("IdleCompactionService", () => {
     { mode: "onReturn", override: "beforeCacheExpires", reads: 1 },
     { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
     { mode: "beforeCacheExpires", enabled: false, reads: 0 },
-    { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
-    { mode: "beforeCacheExpires", driver: "codex", instance: "custom-codex", reads: 0 },
+    { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 1 },
+    { mode: "beforeCacheExpires", driver: "codex", instance: "custom-codex", reads: 1 },
+    { mode: "beforeCacheExpires", driver: "antigravity", instance: "antigravity", reads: 1 },
+    { mode: "beforeCacheExpires", driver: "cursor", instance: "cursor", reads: 0 },
     { mode: "beforeCacheExpires", driver: "claudeAgent", instance: "custom-claude", reads: 1 },
     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
   ] as const)(
@@ -253,6 +305,7 @@ describe("IdleCompactionService", () => {
         );
         const driver = ProviderDriverKind.make("driver" in test ? test.driver : "claudeAgent");
         const base = records({ cacheExpiresInMs: 2 * MINUTE_MS });
+        const completedAt = driver === "claudeAgent" ? at() : at(-4 * MINUTE_MS);
         const data: OrchestrationV2ThreadProjection = {
           ...base,
           thread: {
@@ -262,6 +315,7 @@ describe("IdleCompactionService", () => {
           },
           runs: base.runs.map((run) => ({
             ...run,
+            completedAt,
             providerInstanceId: selectedInstance,
             modelSelection: { ...run.modelSelection, instanceId: selectedInstance },
           })),
@@ -313,6 +367,7 @@ describe("IdleCompactionService", () => {
               }),
           }),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            listActiveThreads: () => Effect.succeed([]),
             getThread: () => Effect.succeed(data.thread),
             getThreadRecords: () =>
               Effect.sync(() => {
@@ -321,6 +376,7 @@ describe("IdleCompactionService", () => {
               }),
           }),
           Layer.mock(ServerSettings.ServerSettingsService)({
+            streamChanges: Stream.empty,
             getSettings: Effect.succeed({
               ...DEFAULT_SERVER_SETTINGS,
               idleCompaction: test.mode,
@@ -418,6 +474,7 @@ describe("IdleCompactionService", () => {
             }),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          listActiveThreads: () => Effect.succeed([]),
           getThread: () => Effect.succeed(data.thread),
           getThreadRecords: (_threadId, _keys, options) =>
             Effect.succeed({
@@ -430,6 +487,7 @@ describe("IdleCompactionService", () => {
             }),
         }),
         Layer.mock(ServerSettings.ServerSettingsService)({
+          streamChanges: Stream.empty,
           getSettings: Effect.succeed({
             ...DEFAULT_SERVER_SETTINGS,
             idleCompaction: "beforeCacheExpires",
@@ -443,6 +501,223 @@ describe("IdleCompactionService", () => {
         yield* TestClock.adjust(9 * MINUTE_MS);
       }).pipe(Effect.provide(dependencies));
       expect(dispatched).toEqual(["server:idle-compact:idle-thread:run-2"]);
+    }),
+  );
+
+  it.effect(
+    "restores waiting timers across restarts for recent active threads and skips stale ones",
+    () =>
+      Effect.gen(function* () {
+        // Server restarts 3 minutes after an Antigravity turn finished with a 10-minute custom delay.
+        const bootMs = NOW_MS + 3 * MINUTE_MS;
+        yield* TestClock.setTime(bootMs);
+        const agInstance = ProviderInstanceId.make("antigravity");
+        const staleThreadId = ThreadId.make("stale-thread");
+        const base = records({ usedTokens: 150_000 });
+        const recentData: OrchestrationV2ThreadProjection = {
+          ...base,
+          thread: {
+            ...base.thread,
+            providerInstanceId: agInstance,
+            modelSelection: { instanceId: agInstance, model: "gemini-4-neon" },
+          },
+          runs: base.runs.map((run) => ({
+            ...run,
+            providerInstanceId: agInstance,
+            modelSelection: { instanceId: agInstance, model: "gemini-4-neon" },
+          })),
+          providerThreads: base.providerThreads.map((pt) => ({
+            ...pt,
+            driver: ProviderDriverKind.make("antigravity"),
+            providerInstanceId: agInstance,
+          })),
+          attempts: [],
+          nodes: [],
+          subagents: [],
+          providerSessions: [],
+          plans: [],
+          checkpointScopes: [],
+          checkpoints: [],
+          contextHandoffs: [],
+          visibleTurnItems: [],
+          updatedAt: at(),
+        };
+        const dispatched: Array<string> = [];
+        const dependencies = Layer.mergeAll(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.empty,
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatched.push(command.commandId);
+                return { sequence: 1, storedEvents: [] };
+              }),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            listActiveThreads: () =>
+              Effect.succeed([
+                {
+                  id: threadId,
+                  projectId: recentData.thread.projectId,
+                  title: recentData.thread.title,
+                  lineage: recentData.thread.lineage,
+                  settledOverride: null,
+                  settledAt: null,
+                  snoozedUntil: null,
+                  updatedAt: at(),
+                },
+                {
+                  id: staleThreadId,
+                  projectId: recentData.thread.projectId,
+                  title: "Old thread",
+                  lineage: {
+                    rootThreadId: staleThreadId,
+                    parentThreadId: null,
+                    relationshipToParent: null,
+                  },
+                  settledOverride: null,
+                  settledAt: null,
+                  snoozedUntil: null,
+                  updatedAt: at(-24 * 60 * MINUTE_MS),
+                },
+              ]),
+            getThread: () => Effect.succeed(recentData.thread),
+            getThreadRecords: (_threadId, _keys, options) =>
+              Effect.succeed({
+                ...recentData,
+                messages: recentData.messages.filter(
+                  (message) =>
+                    options?.messageRunIds === undefined ||
+                    (message.runId !== null && options.messageRunIds.includes(message.runId)),
+                ),
+              }),
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            streamChanges: Stream.empty,
+            getSettings: Effect.succeed({
+              ...DEFAULT_SERVER_SETTINGS,
+              idleCompaction: "beforeCacheExpires",
+              idleCompactionDelayMinutes: 10,
+              idleCompactionMinTokens: 100_000,
+              providerInstances: {
+                [agInstance]: {
+                  driver: ProviderDriverKind.make("antigravity"),
+                  enabled: true,
+                  config: {},
+                },
+              },
+            }),
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* IdleCompactionService.make;
+          yield* service.start();
+          // 6 minutes after boot (9m after turn): still waiting.
+          yield* TestClock.adjust(6 * MINUTE_MS);
+          expect(dispatched).toEqual([]);
+          // 1 more minute (10m after turn): fires.
+          yield* TestClock.adjust(MINUTE_MS);
+        }).pipe(Effect.provide(dependencies));
+        expect(dispatched).toEqual(["server:idle-compact:idle-thread:run-1"]);
+      }),
+  );
+
+  it.effect("reschedules waiting timers when idle compaction settings change", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const codexInstance = ProviderInstanceId.make("codex");
+      const base = records({ usedTokens: 50_000 });
+      const data: OrchestrationV2ThreadProjection = {
+        ...base,
+        thread: {
+          ...base.thread,
+          providerInstanceId: codexInstance,
+          modelSelection: { instanceId: codexInstance, model: "gpt-5.4" },
+        },
+        runs: base.runs.map((run) => ({
+          ...run,
+          providerInstanceId: codexInstance,
+          modelSelection: { instanceId: codexInstance, model: "gpt-5.4" },
+        })),
+        providerThreads: base.providerThreads.map((pt) => ({
+          ...pt,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: codexInstance,
+        })),
+        attempts: [],
+        nodes: [],
+        subagents: [],
+        providerSessions: [],
+        plans: [],
+        checkpointScopes: [],
+        checkpoints: [],
+        contextHandoffs: [],
+        visibleTurnItems: [],
+        updatedAt: at(),
+      };
+      const initialSettings = {
+        ...DEFAULT_SERVER_SETTINGS,
+        idleCompaction: "beforeCacheExpires" as const,
+        idleCompactionDelayMinutes: 15,
+        idleCompactionMinTokens: 100_000,
+      };
+      const updatedSettings = {
+        ...initialSettings,
+        idleCompactionDelayMinutes: 5,
+        idleCompactionMinTokens: 0,
+      };
+      const settingsRef = yield* Ref.make(initialSettings);
+      const changesPubSub = yield* PubSub.unbounded<typeof initialSettings>();
+      const dispatched: Array<string> = [];
+      const dependencies = Layer.mergeAll(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.empty,
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command.commandId);
+              return { sequence: 1, storedEvents: [] };
+            }),
+        }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          listActiveThreads: () =>
+            Effect.succeed([
+              {
+                id: threadId,
+                projectId: data.thread.projectId,
+                title: data.thread.title,
+                lineage: data.thread.lineage,
+                settledOverride: null,
+                settledAt: null,
+                snoozedUntil: null,
+                updatedAt: at(),
+              },
+            ]),
+          getThread: () => Effect.succeed(data.thread),
+          getThreadRecords: (_threadId, _keys, options) =>
+            Effect.succeed({
+              ...data,
+              messages: data.messages.filter(
+                (message) =>
+                  options?.messageRunIds === undefined ||
+                  (message.runId !== null && options.messageRunIds.includes(message.runId)),
+              ),
+            }),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Ref.get(settingsRef),
+          streamChanges: Stream.fromPubSub(changesPubSub),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* IdleCompactionService.make;
+        yield* service.start();
+        yield* TestClock.adjust(2 * MINUTE_MS);
+        expect(dispatched).toEqual([]);
+        // Lower minTokens to 0 and delay to 5m: should fire 3 minutes later (at t+5m).
+        yield* Ref.set(settingsRef, updatedSettings);
+        yield* PubSub.publish(changesPubSub, updatedSettings);
+        yield* TestClock.adjust(3 * MINUTE_MS);
+      }).pipe(Effect.provide(dependencies));
+      expect(dispatched).toEqual(["server:idle-compact:idle-thread:run-1"]);
     }),
   );
 });

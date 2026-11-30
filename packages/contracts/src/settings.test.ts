@@ -18,6 +18,7 @@ import {
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
+  resolveIdleCompactionConfig,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
   ServerSettings,
@@ -273,19 +274,72 @@ describe("custom model settings", () => {
 });
 
 describe("resolveIdleCompaction", () => {
-  it("lets a Claude instance override the global default", () => {
+  it("lets Claude, Codex, and Antigravity instances override idle compaction mode, delay, and min tokens", () => {
     const settings = decodeServerSettings({
       idleCompaction: "off",
+      idleCompactionDelayMinutes: 15,
+      idleCompactionMinTokens: 120_000,
       providerInstances: {
-        claude_work: { driver: "claudeAgent", config: { idleCompaction: "onReturn" } },
+        claude_work: {
+          driver: "claudeAgent",
+          config: {
+            idleCompaction: "onReturn",
+            idleCompactionDelayMinutes: "55",
+            idleCompactionMinTokens: "0",
+          },
+        },
+        codex_work: {
+          driver: "codex",
+          config: {
+            idleCompaction: "beforeCacheExpires",
+            idleCompactionDelayMinutes: "4",
+          },
+        },
+        antigravity_work: {
+          driver: "antigravity",
+          config: {
+            idleCompaction: "beforeCacheExpires",
+            idleCompactionMinTokens: "50000",
+          },
+        },
         claude_personal: { driver: "claudeAgent" },
       },
     });
     expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claude_work"))).toBe(
       "onReturn",
     );
+    expect(resolveIdleCompaction(settings, ProviderInstanceId.make("codex_work"))).toBe(
+      "beforeCacheExpires",
+    );
+    expect(resolveIdleCompaction(settings, ProviderInstanceId.make("antigravity_work"))).toBe(
+      "beforeCacheExpires",
+    );
     expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claude_personal"))).toBe("off");
     expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claudeAgent"))).toBe("off");
+    expect(resolveIdleCompactionConfig(settings, ProviderInstanceId.make("claude_work"))).toEqual({
+      mode: "onReturn",
+      delayMinutes: 55,
+      minTokens: 0,
+    });
+    expect(resolveIdleCompactionConfig(settings, ProviderInstanceId.make("codex_work"))).toEqual({
+      mode: "beforeCacheExpires",
+      delayMinutes: 4,
+      minTokens: 120_000,
+    });
+    expect(
+      resolveIdleCompactionConfig(settings, ProviderInstanceId.make("antigravity_work")),
+    ).toEqual({
+      mode: "beforeCacheExpires",
+      delayMinutes: 15,
+      minTokens: 50_000,
+    });
+    expect(
+      resolveIdleCompactionConfig(decodeServerSettings({}), ProviderInstanceId.make("antigravity")),
+    ).toEqual({
+      mode: "onReturn",
+      delayMinutes: null,
+      minTokens: 100_000,
+    });
   });
 
   it("reads the mode from the legacy switch, in either form servers saved it", () => {

@@ -743,6 +743,115 @@ export function makeProviderSettingsSchema<const Fields extends Schema.Struct.Fi
   );
 }
 
+export const IDLE_COMPACTION_DRIVERS = ["claudeAgent", "codex", "antigravity"] as const;
+export type IdleCompactionDriver = (typeof IDLE_COMPACTION_DRIVERS)[number];
+
+export const isIdleCompactionDriver = (
+  driver: string | null | undefined,
+): driver is IdleCompactionDriver =>
+  driver === "claudeAgent" || driver === "codex" || driver === "antigravity";
+
+export const MIN_IDLE_COMPACTION_DELAY_MINUTES = 1;
+export const MAX_IDLE_COMPACTION_DELAY_MINUTES = 1440;
+export const DEFAULT_IDLE_COMPACTION_FALLBACK_DELAY_MINUTES = 4;
+export const DEFAULT_IDLE_COMPACTION_MIN_TOKENS = 100_000;
+export const MAX_IDLE_COMPACTION_MIN_TOKENS = 10_000_000;
+
+export const IdleCompactionDelayMinutes = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_IDLE_COMPACTION_DELAY_MINUTES,
+    maximum: MAX_IDLE_COMPACTION_DELAY_MINUTES,
+  }),
+);
+export type IdleCompactionDelayMinutes = typeof IdleCompactionDelayMinutes.Type;
+
+export const IdleCompactionMinTokens = Schema.Int.check(
+  Schema.isBetween({
+    minimum: 0,
+    maximum: MAX_IDLE_COMPACTION_MIN_TOKENS,
+  }),
+);
+export type IdleCompactionMinTokens = typeof IdleCompactionMinTokens.Type;
+
+const IDLE_COMPACTION_DELAY_MINUTES_PATTERN = /^(?:|[1-9]\d{0,3})$/;
+const IDLE_COMPACTION_MIN_TOKENS_PATTERN = /^(?:|0|[1-9]\d{0,7})$/;
+
+const InstanceIdleCompactionDelayMinutes = TrimmedString.check(
+  Schema.isPattern(IDLE_COMPACTION_DELAY_MINUTES_PATTERN),
+  Schema.makeFilter((value) => {
+    if (value === "") return true;
+    const parsed = Number(value);
+    return (
+      parsed >= MIN_IDLE_COMPACTION_DELAY_MINUTES && parsed <= MAX_IDLE_COMPACTION_DELAY_MINUTES
+    );
+  }),
+);
+
+const InstanceIdleCompactionMinTokens = TrimmedString.check(
+  Schema.isPattern(IDLE_COMPACTION_MIN_TOKENS_PATTERN),
+  Schema.makeFilter((value) => value === "" || Number(value) <= MAX_IDLE_COMPACTION_MIN_TOKENS),
+);
+
+export const IDLE_COMPACTION_MODES = [
+  { value: "onReturn", label: "When you return" },
+  { value: "beforeCacheExpires", label: "Before the cache expires (beta)" },
+  { value: "off", label: "Never" },
+] as const;
+export const IdleCompactionMode = Schema.Literals(IDLE_COMPACTION_MODES.map((mode) => mode.value));
+export type IdleCompactionMode = typeof IdleCompactionMode.Type;
+
+// Shipped clients reject the whole server config unless `compactIdleThreads` is boolean.
+// Keep the mode in `idleCompaction`, but accept strings from older servers.
+const LegacyCompactIdleThreads = Schema.Union([Schema.Boolean, IdleCompactionMode]);
+
+const INSTANCE_IDLE_COMPACTION_MODES = [
+  { value: "default", label: "Use default" },
+  ...IDLE_COMPACTION_MODES,
+] as const;
+const InstanceIdleCompaction = Schema.Literals(
+  INSTANCE_IDLE_COMPACTION_MODES.map((mode) => mode.value),
+);
+
+const makeInstanceIdleCompactionFields = () => ({
+  idleCompaction: InstanceIdleCompaction.pipe(
+    Schema.withDecodingDefault(Effect.succeed("default" as const)),
+    Schema.annotateKey({
+      title: "Compact idle threads",
+      description:
+        "When to compact an idle thread: after you return, before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
+      providerSettingsForm: {
+        control: "select",
+        options: INSTANCE_IDLE_COMPACTION_MODES,
+        clearWhenEmpty: "omit",
+      },
+    }),
+  ),
+  idleCompactionDelayMinutes: InstanceIdleCompactionDelayMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+    Schema.annotateKey({
+      title: "Idle compaction delay (minutes)",
+      description:
+        "Minutes after the last reply to compact before cache expiry (1-1440). Leave empty to use the default in Providers > Advanced.",
+      providerSettingsForm: {
+        placeholder: "Use default",
+        clearWhenEmpty: "omit",
+      },
+    }),
+  ),
+  idleCompactionMinTokens: InstanceIdleCompactionMinTokens.pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+    Schema.annotateKey({
+      title: "Idle compaction minimum tokens",
+      description:
+        "Minimum context tokens before idle compaction runs (0 for no limit). Leave empty to use the default in Providers > Advanced.",
+      providerSettingsForm: {
+        placeholder: "Use default",
+        clearWhenEmpty: "omit",
+      },
+    }),
+  ),
+});
+
 export const CodexSettings = makeProviderSettingsSchema(
   {
     setupMode: Schema.optionalKey(Schema.Literals(["managed", "existing"])).pipe(
@@ -789,38 +898,27 @@ export const CodexSettings = makeProviderSettingsSchema(
         description: "Additional CLI arguments passed to codex app-server on session start.",
       }),
     ),
+    ...makeInstanceIdleCompactionFields(),
     customModels: Schema.Array(CustomModelSetting).pipe(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
   {
-    order: ["binaryPath", "homePath", "shadowHomePath", "launchArgs"],
+    order: [
+      "binaryPath",
+      "homePath",
+      "shadowHomePath",
+      "idleCompaction",
+      "idleCompactionDelayMinutes",
+      "idleCompactionMinTokens",
+      "launchArgs",
+    ],
   },
 );
 export type CodexSettings = typeof CodexSettings.Type;
 
 const CLAUDE_AUTO_COMPACT_WINDOW_PATTERN = /^(?:|[1-9]\d{5}|1000000)$/;
-
-export const IDLE_COMPACTION_MODES = [
-  { value: "onReturn", label: "When you return" },
-  { value: "beforeCacheExpires", label: "Before the cache expires (beta)" },
-  { value: "off", label: "Never" },
-] as const;
-export const IdleCompactionMode = Schema.Literals(IDLE_COMPACTION_MODES.map((mode) => mode.value));
-export type IdleCompactionMode = typeof IdleCompactionMode.Type;
-
-// Shipped clients reject the whole server config unless `compactIdleThreads` is boolean.
-// Keep the mode in `idleCompaction`, but accept strings from older servers.
-const LegacyCompactIdleThreads = Schema.Union([Schema.Boolean, IdleCompactionMode]);
-
-const INSTANCE_IDLE_COMPACTION_MODES = [
-  { value: "default", label: "Use default" },
-  ...IDLE_COMPACTION_MODES,
-] as const;
-const InstanceIdleCompaction = Schema.Literals(
-  INSTANCE_IDLE_COMPACTION_MODES.map((mode) => mode.value),
-);
 
 export const ClaudeSettings = makeProviderSettingsSchema(
   {
@@ -873,22 +971,18 @@ export const ClaudeSettings = makeProviderSettingsSchema(
         },
       }),
     ),
-    idleCompaction: InstanceIdleCompaction.pipe(
-      Schema.withDecodingDefault(Effect.succeed("default" as const)),
-      Schema.annotateKey({
-        title: "Compact idle threads",
-        description:
-          "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
-        providerSettingsForm: {
-          control: "select",
-          options: INSTANCE_IDLE_COMPACTION_MODES,
-          clearWhenEmpty: "omit",
-        },
-      }),
-    ),
+    ...makeInstanceIdleCompactionFields(),
   },
   {
-    order: ["binaryPath", "homePath", "autoCompactWindow", "idleCompaction", "launchArgs"],
+    order: [
+      "binaryPath",
+      "homePath",
+      "autoCompactWindow",
+      "idleCompaction",
+      "idleCompactionDelayMinutes",
+      "idleCompactionMinTokens",
+      "launchArgs",
+    ],
   },
 );
 export type ClaudeSettings = typeof ClaudeSettings.Type;
@@ -974,12 +1068,24 @@ export const AntigravitySettings = makeProviderSettingsSchema(
         providerSettingsForm: { placeholder: "Automatic", clearWhenEmpty: "persist" },
       }),
     ),
+    ...makeInstanceIdleCompactionFields(),
     customModels: Schema.Array(CustomModelSetting).pipe(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
-  { order: ["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"] },
+  {
+    order: [
+      "authMethod",
+      "apiKey",
+      "gcpProject",
+      "gcpLocation",
+      "binaryPath",
+      "idleCompaction",
+      "idleCompactionDelayMinutes",
+      "idleCompactionMinTokens",
+    ],
+  },
 );
 export type AntigravitySettings = typeof AntigravitySettings.Type;
 
@@ -1530,6 +1636,12 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
+  idleCompactionDelayMinutes: Schema.NullOr(IdleCompactionDelayMinutes).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  idleCompactionMinTokens: IdleCompactionMinTokens.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_IDLE_COMPACTION_MIN_TOKENS)),
+  ),
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   snoozePresets: SnoozePresetSettings.pipe(
@@ -1764,7 +1876,20 @@ export const resolveTextGenerationSelectionEnabled = (
   textGeneratorForSelection(settings, instanceId)?.enabled ??
   resolveProjectProviderInstanceEnabled(settings, projectId, instanceId);
 
-const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
+const InstanceIdleCompactionOverrides = Schema.Struct({
+  idleCompaction: InstanceIdleCompaction.pipe(
+    Schema.withDecodingDefault(Effect.succeed("default" as const)),
+  ),
+  idleCompactionDelayMinutes: InstanceIdleCompactionDelayMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+  idleCompactionMinTokens: InstanceIdleCompactionMinTokens.pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
+});
+const decodeInstanceIdleCompactionOverrides = Schema.decodeUnknownOption(
+  InstanceIdleCompactionOverrides,
+);
 
 type IdleCompactionSettings = Pick<ServerSettings, "compactIdleThreads" | "idleCompaction">;
 
@@ -1799,18 +1924,70 @@ export const idleCompactionPatch = (settings: IdleCompactionSettings, mode: Idle
       ? { compactIdleThreads: mode }
       : { compactIdleThreads: mode === "beforeCacheExpires" };
 
+function decodeIdleCompactionOverrides(
+  settings: Pick<ServerSettings, "providerInstances">,
+  instanceId: ProviderInstanceId,
+) {
+  const instance = Object.hasOwn(settings.providerInstances, instanceId)
+    ? settings.providerInstances[instanceId]
+    : undefined;
+  return decodeInstanceIdleCompactionOverrides(instance?.config ?? {}).pipe(
+    Option.getOrElse(() => ({
+      idleCompaction: "default" as const,
+      idleCompactionDelayMinutes: "",
+      idleCompactionMinTokens: "",
+    })),
+  );
+}
+
 export const resolveIdleCompaction = (
   settings: Pick<ServerSettings, "providerInstances" | "compactIdleThreads" | "idleCompaction">,
   instanceId: ProviderInstanceId,
 ): IdleCompactionMode => {
-  const instance = Object.hasOwn(settings.providerInstances, instanceId)
-    ? settings.providerInstances[instanceId]
-    : undefined;
-  const override = decodeClaudeSettings(instance?.config ?? {}).pipe(
-    Option.map((config) => config.idleCompaction),
-    Option.getOrElse(() => "default" as const),
-  );
+  const override = decodeIdleCompactionOverrides(settings, instanceId).idleCompaction;
   return override === "default" ? globalIdleCompaction(settings) : override;
+};
+
+export const resolveIdleCompactionDelayMinutes = (
+  settings: Pick<ServerSettings, "providerInstances" | "idleCompactionDelayMinutes">,
+  instanceId: ProviderInstanceId,
+): number | null => {
+  const override = decodeIdleCompactionOverrides(settings, instanceId).idleCompactionDelayMinutes;
+  return override === "" ? settings.idleCompactionDelayMinutes : Number(override);
+};
+
+export interface ResolvedIdleCompactionConfig {
+  readonly mode: IdleCompactionMode;
+  readonly delayMinutes: number | null;
+  readonly minTokens: number;
+}
+
+export const resolveIdleCompactionConfig = (
+  settings: Pick<
+    ServerSettings,
+    | "providerInstances"
+    | "compactIdleThreads"
+    | "idleCompaction"
+    | "idleCompactionDelayMinutes"
+    | "idleCompactionMinTokens"
+  >,
+  instanceId: ProviderInstanceId,
+): ResolvedIdleCompactionConfig => {
+  const overrides = decodeIdleCompactionOverrides(settings, instanceId);
+  return {
+    mode:
+      overrides.idleCompaction === "default"
+        ? globalIdleCompaction(settings)
+        : overrides.idleCompaction,
+    delayMinutes:
+      overrides.idleCompactionDelayMinutes === ""
+        ? settings.idleCompactionDelayMinutes
+        : Number(overrides.idleCompactionDelayMinutes),
+    minTokens:
+      overrides.idleCompactionMinTokens === ""
+        ? settings.idleCompactionMinTokens
+        : Number(overrides.idleCompactionMinTokens),
+  };
 };
 
 export const ServerSettingsOperation = Schema.Literals([
@@ -1992,6 +2169,8 @@ export const ServerSettingsPatch = Schema.Struct({
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
   compactIdleThreads: Schema.optionalKey(LegacyCompactIdleThreads),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
+  idleCompactionDelayMinutes: Schema.optionalKey(Schema.NullOr(IdleCompactionDelayMinutes)),
+  idleCompactionMinTokens: Schema.optionalKey(IdleCompactionMinTokens),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),

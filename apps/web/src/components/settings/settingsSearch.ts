@@ -746,7 +746,25 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Compact idle threads"),
     to: "/settings/providers",
     scope: "environment-defaults",
-    searchTerms: [msg("claude context compaction idle cache tokens usage summary resume")],
+    searchTerms: [
+      msg("claude codex antigravity context compaction idle cache tokens usage summary resume"),
+    ],
+  },
+  {
+    id: "idle-compaction-delay",
+    title: msg("Idle compaction delay"),
+    to: "/settings/providers",
+    targetId: "compact-idle-threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("compaction minutes cooldown cache expiry delay idle timeout")],
+  },
+  {
+    id: "idle-compaction-min-tokens",
+    title: msg("Idle compaction minimum tokens"),
+    to: "/settings/providers",
+    targetId: "compact-idle-threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("compaction threshold tokens context limit 100000 unlimited")],
   },
   {
     id: "auto-settle-merged-threads",

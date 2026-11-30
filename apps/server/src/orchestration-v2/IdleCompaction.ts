@@ -1,15 +1,30 @@
-import { isListedThreadLineage, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
-import { COMPACTION_SUGGESTION_MIN_TOKENS } from "@t3tools/shared/claudeCompaction";
+import {
+  DEFAULT_IDLE_COMPACTION_FALLBACK_DELAY_MINUTES,
+  DEFAULT_IDLE_COMPACTION_MIN_TOKENS,
+  isIdleCompactionDriver,
+  isListedThreadLineage,
+  resolveIdleCompactionDelayMinutes,
+  type OrchestrationV2ThreadProjection,
+  type ProviderInstanceId,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 
-// Claude Code's idleCompaction defaults to 200K and won't go below 100K. Below
-// that a cold re-read is cheap, so compacting mostly loses context for little
-// saving.
-const MIN_CONTEXT_TOKENS = COMPACTION_SUGGESTION_MIN_TOKENS;
-// Start this long before the cache expires: enough for the session to resume
-// and send the compaction while the cache is still warm.
-const LEAD_MS = 2 * 60_000;
+const MINUTE_MS = 60_000;
+// Start this long before Claude's reported prompt cache expires: enough for the session
+// to resume and send the compaction while the cache is still warm.
+const LEAD_MS = 2 * MINUTE_MS;
+// Grace window after a delay-based target time so a short restart around the deadline
+// still compacts, while stale threads from hours or days ago are skipped on boot.
+export const CUSTOM_DELAY_GRACE_MS = 2 * MINUTE_MS;
+const CLAUDE_MAX_CACHE_TTL_MS = 60 * MINUTE_MS;
+const RECOVERY_SAFETY_MARGIN_MS = 5 * MINUTE_MS;
+
+export interface IdleCompactionWindowOptions {
+  readonly delayMinutes?: number | null | undefined;
+  readonly minTokens?: number | undefined;
+}
 
 export type IdleCompactionRecords = Pick<
   OrchestrationV2ThreadProjection,
@@ -24,10 +39,36 @@ export type IdleCompactionRecords = Pick<
 >;
 
 /**
- * When an idle Claude thread should compact, or null when it should not. The
- * window ends when the prompt cache of Claude's last request expires (1h on
- * subscriptions, 5m on API keys); compacting after that pays a full uncached
- * read.
+ * Maximum age of a thread's `updatedAt` that could still have an active compaction
+ * window after a server restart.
+ */
+export function maxIdleCompactionRecoveryAgeMs(
+  settings: Pick<ServerSettings, "providerInstances" | "idleCompactionDelayMinutes">,
+): number {
+  let maxDelayMs =
+    (settings.idleCompactionDelayMinutes ?? DEFAULT_IDLE_COMPACTION_FALLBACK_DELAY_MINUTES) *
+    MINUTE_MS;
+  for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
+    if (!isIdleCompactionDriver(instance.driver)) continue;
+    const delayMinutes = resolveIdleCompactionDelayMinutes(
+      settings,
+      instanceId as ProviderInstanceId,
+    );
+    if (delayMinutes !== null) {
+      maxDelayMs = Math.max(maxDelayMs, delayMinutes * MINUTE_MS);
+    }
+  }
+  return (
+    Math.max(CLAUDE_MAX_CACHE_TTL_MS, maxDelayMs + CUSTOM_DELAY_GRACE_MS) +
+    RECOVERY_SAFETY_MARGIN_MS
+  );
+}
+
+/**
+ * When an idle Claude, Codex, or Antigravity thread should compact, or null when it
+ * should not. Uses a custom delay from `latestRun.completedAt` when configured;
+ * otherwise uses Claude's reported `promptCacheExpiresAt` (minus `LEAD_MS`) or a
+ * 4-minute fallback for Codex and Antigravity.
  */
 export function idleCompactionWindow(
   {
@@ -41,6 +82,7 @@ export function idleCompactionWindow(
     contextTransfers,
   }: IdleCompactionRecords,
   nowMs: number,
+  options?: IdleCompactionWindowOptions,
 ): {
   readonly runId: (typeof runs)[number]["id"];
   readonly startMs: number;
@@ -87,9 +129,9 @@ export function idleCompactionWindow(
   const providerThread = providerThreads.find(
     (candidate) => candidate.id === thread.activeProviderThreadId,
   );
-  // The thread's current selection receives the /compact, so it must still be this Claude session.
+  // The thread's current selection receives the /compact, so it must still be this eligible session.
   if (
-    providerThread?.driver !== "claudeAgent" ||
+    !isIdleCompactionDriver(providerThread?.driver) ||
     providerThread.id !== latestRun.providerThreadId ||
     providerThread.providerInstanceId !== thread.providerInstanceId ||
     latestRun.providerInstanceId !== thread.providerInstanceId
@@ -99,11 +141,31 @@ export function idleCompactionWindow(
     .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage !== undefined)
     .map((turn) => turn.tokenUsage!)
     .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
-  if ((usages[0]?.usedTokens ?? 0) < MIN_CONTEXT_TOKENS) return null;
-  // A request served fully from cache creates no cache entry and reports no
-  // TTL, but it still refreshes the cache. Treat it as unknown and skip.
-  const expiresAt = usages[0]?.promptCacheExpiresAt;
-  const endMs = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
+  const minTokens = options?.minTokens ?? DEFAULT_IDLE_COMPACTION_MIN_TOKENS;
+  if (minTokens > 0 && (usages[0]?.usedTokens ?? 0) < minTokens) return null;
+
+  const customDelayMinutes = options?.delayMinutes ?? null;
+  if (customDelayMinutes !== null) {
+    const completedAtMs = DateTime.toEpochMillis(latestRun.completedAt);
+    const startMs = completedAtMs + customDelayMinutes * MINUTE_MS;
+    const endMs = startMs + CUSTOM_DELAY_GRACE_MS;
+    if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
+    return { runId: latestRun.id, startMs, endMs };
+  }
+
+  if (providerThread.driver === "claudeAgent") {
+    // A request served fully from cache creates no cache entry and reports no
+    // TTL, but it still refreshes the cache. Treat it as unknown and skip.
+    const expiresAt = usages[0]?.promptCacheExpiresAt;
+    const endMs = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
+    if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
+    return { runId: latestRun.id, startMs: endMs - LEAD_MS, endMs };
+  }
+
+  // Codex and Antigravity do not report promptCacheExpiresAt, so Auto uses the fallback delay.
+  const completedAtMs = DateTime.toEpochMillis(latestRun.completedAt);
+  const startMs = completedAtMs + DEFAULT_IDLE_COMPACTION_FALLBACK_DELAY_MINUTES * MINUTE_MS;
+  const endMs = startMs + CUSTOM_DELAY_GRACE_MS;
   if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
-  return { runId: latestRun.id, startMs: endMs - LEAD_MS, endMs };
+  return { runId: latestRun.id, startMs, endMs };
 }
