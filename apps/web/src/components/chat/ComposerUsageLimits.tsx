@@ -1,5 +1,6 @@
 import type { EnvironmentId, UsageLimitsReport } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
+import { filterVisibleUsageWindows } from "@t3tools/shared/usageLimits";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { GaugeIcon } from "lucide-react";
@@ -11,6 +12,7 @@ import { Button } from "../ui/button";
 import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { LimitWindows, ResetCredits } from "../usage/UsageLimits";
+import { useUsagePagePreferences } from "../usage/usagePagePreferences";
 import { ComposerBanner } from "./ComposerBanner";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
@@ -134,6 +136,8 @@ function UsageLimitsBannerBody({
   readonly environmentId: EnvironmentId;
 }) {
   const messages = useMessages();
+  const [usagePreferences] = useUsagePagePreferences();
+  const showAntigravityClaudeGptLimits = usagePreferences.showAntigravityClaudeGptLimits !== false;
   const now = Date.parse(report.createdAt);
   return (
     <ComposerBanner.Scroll>
@@ -143,6 +147,11 @@ function UsageLimitsBannerBody({
             account.resetCreditInput ??
             (account.instanceId ? { instanceId: account.instanceId } : undefined);
           const notice = limitsNotice(account.limits, messages);
+          const visibleWindows = filterVisibleUsageWindows(
+            account.driver,
+            account.limits.windows,
+            showAntigravityClaudeGptLimits,
+          );
           const externalUsage = account.limits.externalUsage;
           return (
             <div key={account.id} className="flex min-w-0 flex-col gap-1">
@@ -153,15 +162,15 @@ function UsageLimitsBannerBody({
               ) : null}
               {notice ? (
                 <span className="text-xs text-muted-foreground">{notice}</span>
-              ) : (
+              ) : visibleWindows.length > 0 ? (
                 <LimitWindows
                   compact
                   driver={account.driver}
                   accentColor={account.accentColor}
-                  windows={account.limits.windows}
+                  windows={visibleWindows}
                   now={now}
                 />
-              )}
+              ) : null}
               {externalUsage ? (
                 <Button
                   size="sm"

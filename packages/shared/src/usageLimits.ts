@@ -554,6 +554,23 @@ function hasDuplicateCursorTotal(pool: LimitPool): boolean {
   );
 }
 
+/** Whether an Antigravity usage window meters the third-party Claude/GPT quota. */
+export function isAntigravityClaudeGptWindow(
+  window: Pick<ServerProviderUsageWindow, "id">,
+): boolean {
+  return /^(3p|claude|gpt)-/i.test(window.id);
+}
+
+/** Filters out Antigravity Claude/GPT quota windows when the user hides them. */
+export function filterVisibleUsageWindows<T extends Pick<ServerProviderUsageWindow, "id">>(
+  driver: ServerProvider["driver"],
+  windows: readonly T[],
+  showAntigravityClaudeGptLimits: boolean,
+): readonly T[] {
+  if (showAntigravityClaudeGptLimits || driver !== "antigravity") return windows;
+  return windows.filter((window) => !isAntigravityClaudeGptWindow(window));
+}
+
 export function displayLimitWindows(pool: LimitPool) {
   if (pool.driver === "antigravity") {
     return [...pool.windows].sort(

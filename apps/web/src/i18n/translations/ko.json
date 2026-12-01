@@ -12608,10 +12608,13 @@
   "0bd938825ffcf992": "풀의 +{percent}%",
   "09c0e00d7fb55402": "초기화 크레딧 사용 중…",
   "4df3ff1be768a7ab": "{name}: {remaining}% 남음",
-  "7aaaff1c6484f25c": "구간",
   "8bcab2ef61de6518": "$0 한도",
+  "050ab24d4c4f1e41": "Limits layout",
+  "547a171f9990d7bf": "By account",
+  "821dc095fc07e0a1": "By window",
+  "237613251bd1cd34": "Show Claude & GPT limits",
+  "f81489ec9242b614": "Claude & GPT",
   "a16b48709357a5a7": "사용량 관리",
-  "a00e74aaa421c524": "남음",
   "0e34c3076c08feb2": [
     {
       "t": "span",
@@ -12634,6 +12637,8 @@
     },
     " 후"
   ],
+  "a00e74aaa421c524": "남음",
+  "dd47d8b5570030a6": "Claude & GPT limits are hidden.",
   "8bd6f07136317c8f": "선택한 환경에 구독 한도를 보고하는 제공자가 없습니다.",
   "87f5d0c61b335f38": "연결된 계정으로 ChatGPT에서 사용량을 확인하세요.",
   "5b4c71b36b979e80": "비용",

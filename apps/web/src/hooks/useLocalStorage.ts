@@ -85,7 +85,7 @@ interface LocalStorageChangeDetail {
 }
 
 function dispatchLocalStorageChange(key: string) {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
   try {
     window.dispatchEvent(
       new CustomEvent<LocalStorageChangeDetail>(LOCAL_STORAGE_CHANGE_EVENT, {

@@ -148,6 +148,53 @@ describe("resolveThreadDetailsLimits", () => {
       rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
   });
+
+  it("hides Antigravity Claude & GPT windows when showAntigravityClaudeGptLimits is false", () => {
+    const antigravityId = ProviderInstanceId.make("antigravity_z1");
+    const antigravity: ServerProvider = {
+      ...claudeInstance({
+        checkedAt,
+        windows: [
+          { id: "3p-5h", kind: "session", label: "Claude & GPT (shared) · 5-hour", usedPercent: 0 },
+          { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 3 },
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            label: "Claude & GPT (shared) · Weekly",
+            usedPercent: 100,
+          },
+          { id: "gemini-weekly", kind: "weekly", label: "Gemini · Weekly", usedPercent: 17 },
+        ],
+      }),
+      instanceId: antigravityId,
+      driver: ProviderDriverKind.make("antigravity"),
+      auth: { status: "authenticated" },
+    };
+
+    const hidden = resolveThreadDetailsLimits(antigravityId, null, [antigravity], [], now, {
+      showAntigravityClaudeGptLimits: false,
+    });
+    expect(hidden?.kind).toBe("instance");
+    expect(hidden?.kind === "instance" ? hidden.limits.windows.map((w) => w.id) : []).toEqual([
+      "gemini-5h",
+      "gemini-weekly",
+    ]);
+
+    const onlyThirdParty: ServerProvider = {
+      ...antigravity,
+      usageLimits: {
+        checkedAt,
+        windows: [
+          { id: "3p-5h", kind: "session", label: "Claude & GPT (shared) · 5-hour", usedPercent: 0 },
+        ],
+      },
+    };
+    expect(
+      resolveThreadDetailsLimits(antigravityId, null, [onlyThirdParty], [], now, {
+        showAntigravityClaudeGptLimits: false,
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("resolveThreadHttpQuotas", () => {

@@ -11,6 +11,7 @@ import {
   collectLimitPools,
   collectProviderUsageLimits,
   displayLimitWindows,
+  filterVisibleUsageWindows,
   hubRoutes,
   instanceHubs,
   type LimitPoolWindow,
@@ -30,7 +31,9 @@ export function resolveThreadDetailsLimits(
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
   now: number,
+  options?: { readonly showAntigravityClaudeGptLimits?: boolean },
 ): ThreadDetailsLimits | null {
+  const showAntigravityClaudeGptLimits = options?.showAntigravityClaudeGptLimits !== false;
   const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
   if (!provider) return null;
   const report = collectProviderUsageLimits(provider.instanceId, providers, sources, now, model);
@@ -41,9 +44,22 @@ export function resolveThreadDetailsLimits(
     provider.usageLimits;
   if (!own) return null;
   const hubs = instanceHubs(provider, sources);
-  if (limitsNotice(own) === null || hubs.length === 0) return { kind: "instance", limits: own };
+  if (limitsNotice(own) === null || hubs.length === 0) {
+    if (limitsNotice(own) !== null) return { kind: "instance", limits: own };
+    const windows = filterVisibleUsageWindows(
+      provider.driver,
+      own.windows,
+      showAntigravityClaudeGptLimits,
+    );
+    return windows.length > 0 ? { kind: "instance", limits: { ...own, windows } } : null;
+  }
   // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
-  return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
+  return (
+    hubPool(provider.driver, model, providers, hubs, now, showAntigravityClaudeGptLimits) ?? {
+      kind: "instance",
+      limits: own,
+    }
+  );
 }
 
 export function resolveThreadHttpQuotas(
@@ -79,6 +95,7 @@ function hubPool(
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
   now: number,
+  showAntigravityClaudeGptLimits: boolean,
 ): ThreadDetailsLimits | null {
   const routes = hubRoutes(sources, driver, model);
   const routed = sources.map((source) => ({
@@ -121,7 +138,18 @@ function hubPool(
     ],
   ]);
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
-  return pools.length > 0 ? { kind: "pool", windows: pools.flatMap(displayLimitWindows) } : null;
+  return pools.length > 0
+    ? {
+        kind: "pool",
+        windows: pools.flatMap((pool) =>
+          filterVisibleUsageWindows(
+            pool.driver,
+            displayLimitWindows(pool),
+            showAntigravityClaudeGptLimits,
+          ),
+        ),
+      }
+    : null;
 }
 
 export function poolSources(window: LimitPoolWindow) {

@@ -1,7 +1,7 @@
 import type { ModelTotals } from "@t3tools/shared/usageMerge";
 import { describe, expect, it } from "vite-plus/test";
 
-import { cacheHitRate, costPerMillionTokens } from "./usageBreakdown";
+import { cacheHitRate, costPerMillionTokens, tokenCacheHitRate } from "./usageBreakdown";
 
 const model = (
   name: string,
@@ -44,6 +44,14 @@ describe("model rates", () => {
     });
 
     expect(cacheHitRate(mixed)).toBe(0.25);
+    expect(tokenCacheHitRate(mixed.tokens)).toBe(0.25);
+    expect(
+      tokenCacheHitRate({
+        uncachedInputTokens: 0,
+        cachedInputTokens: 0,
+        cacheCreationTokens: 0,
+      }),
+    ).toBeNull();
     expect(costPerMillionTokens(mixed)).toBe(2);
     expect(costPerMillionTokens({ ...mixed, unpricedRecords: 4 })).toBeNull();
   });

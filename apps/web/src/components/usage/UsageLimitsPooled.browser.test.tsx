@@ -103,3 +103,69 @@ describe("UsageLimitsPooled next refill", () => {
     await expect.element(screen.getByText(/^↻ \+\d+%$/)).not.toBeInTheDocument();
   });
 });
+
+describe("UsageLimitsPooled layout and Antigravity Claude & GPT toggle", () => {
+  it("switches between account and window layouts and hides Claude & GPT windows", async () => {
+    window.localStorage.removeItem("t3code:usage-page-preferences:v1");
+    function antigravityAccount(
+      instanceId: string,
+      displayName: string,
+      geminiUsed: number,
+      sharedUsed: number,
+    ): ServerProvider {
+      return {
+        ...managedChatGpt(instanceId, displayName),
+        driver: ProviderDriverKind.make("antigravity"),
+        usageLimits: {
+          checkedAt,
+          windows: [
+            {
+              id: "gemini-5h",
+              label: "Gemini · 5-hour",
+              kind: "session",
+              usedPercent: geminiUsed,
+            },
+            {
+              id: "3p-5h",
+              label: "Claude & GPT (shared) · 5-hour",
+              kind: "session",
+              usedPercent: sharedUsed,
+            },
+          ],
+        },
+      };
+    }
+
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [
+              antigravityAccount("ag_1", "Z1", 0, 0),
+              antigravityAccount("ag_2", "Z2", 2, 100),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect.element(screen.getByText("Z1")).toBeVisible();
+    await expect.element(screen.getByText("Z2")).toBeVisible();
+    await expect.element(screen.getByText("Claude & GPT (shared) · 5-hour").first()).toBeVisible();
+
+    await screen.getByRole("switch", { name: "Show Claude & GPT limits" }).click();
+    await expect
+      .element(screen.getByText("Claude & GPT (shared) · 5-hour"))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByText("Gemini · 5-hour").first()).toBeVisible();
+
+    await screen.getByRole("button", { name: "By window" }).click();
+    await expect.element(screen.getByText("99%")).toBeVisible();
+  });
+});

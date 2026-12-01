@@ -61,7 +61,9 @@ export function UsageShareBar({
             />
             <span className="text-muted-foreground">{m(segment.label)}</span>{" "}
             <span className="text-foreground tabular-nums">{format(segment.value)}</span>
-            <span className="sr-only">, {formatPercent(segment.value / total)}</span>
+            <span className="text-muted-foreground tabular-nums">
+              ({formatPercent(segment.value / total)})
+            </span>
           </li>
         ))}
       </ul>

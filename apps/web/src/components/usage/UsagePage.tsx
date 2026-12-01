@@ -89,6 +89,7 @@ import {
   modelShare,
   sortModelsByTokens,
   speedCostSegments,
+  tokenCacheHitRate,
   tokenTypeSegments,
 } from "./usageBreakdown";
 import {
@@ -103,11 +104,7 @@ import {
   providersWithUsage,
   rankProvidersByMetric,
 } from "./usageProviders";
-import {
-  readUsagePagePreferences,
-  saveUsagePagePreferences,
-  type UsagePagePreferences,
-} from "./usagePagePreferences";
+import { useUsagePagePreferences, type UsagePagePreferences } from "./usagePagePreferences";
 
 function isUsageMetric(value: string | null | undefined): value is UsageMetric {
   return METRIC_OPTIONS.some((option) => option.value === value);
@@ -177,7 +174,7 @@ function UsageModelDialogHost({
 }
 
 export function UsagePage() {
-  const [preferences, setPreferences] = useState(readUsagePagePreferences);
+  const [preferences, updatePreferences] = useUsagePagePreferences();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const hour12 = usePrimarySettings((settings) => resolveHour12(settings.timestampFormat));
   const gt = useGT();
@@ -247,11 +244,6 @@ export function UsagePage() {
     (environment) => environment.canReadDiagnostics,
   );
 
-  const updatePreferences = (patch: Partial<UsagePagePreferences>) => {
-    const nextPreferences = { ...preferences, ...patch };
-    setPreferences(nextPreferences);
-    saveUsagePagePreferences(nextPreferences);
-  };
   const selectWindow = (days: number) => {
     if (!isUsageWindowDays(days)) return;
     updatePreferences({ windowDays: days });
@@ -690,6 +682,7 @@ function UsageOverview({
     0,
   );
   const rankedProviders = rankProvidersByMetric(activeProviders, merged.providers, metric);
+  const cachedInputHitRate = tokenCacheHitRate(merged);
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-6">
@@ -860,6 +853,7 @@ function UsageOverview({
             loading={loadingPartial}
             label={gt("Cached input")}
             value={formatTokens(merged.cachedInputTokens)}
+            suffix={cachedInputHitRate === null ? undefined : formatPercent(cachedInputHitRate)}
           />
           <Metric
             loading={loadingPartial}
@@ -1131,19 +1125,27 @@ function figureClass(loading: boolean) {
 function Metric({
   label,
   value,
+  suffix,
   loading,
 }: {
   readonly label: string;
   readonly value: string;
+  readonly suffix?: string | undefined;
   readonly loading: boolean;
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
       <dt className="text-xs text-muted-foreground">{label}</dt>
       <dd
-        className={cn("text-base font-medium text-foreground tabular-nums", figureClass(loading))}
+        className={cn(
+          "flex items-baseline gap-1.5 text-base font-medium text-foreground tabular-nums",
+          figureClass(loading),
+        )}
       >
-        {value}
+        <span>{value}</span>
+        {suffix !== undefined ? (
+          <span className="text-xs font-normal text-muted-foreground">{suffix}</span>
+        ) : null}
       </dd>
     </div>
   );

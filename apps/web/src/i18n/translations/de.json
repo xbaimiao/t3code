@@ -12664,10 +12664,13 @@
   "0bd938825ffcf992": "+{percent} % des Kontingents",
   "09c0e00d7fb55402": "Reset-Guthaben wird verwendet…",
   "4df3ff1be768a7ab": "{name}: {remaining} % übrig",
-  "7aaaff1c6484f25c": "Segment",
   "8bcab2ef61de6518": "0-$-Limit",
+  "050ab24d4c4f1e41": "Limits layout",
+  "547a171f9990d7bf": "By account",
+  "821dc095fc07e0a1": "By window",
+  "237613251bd1cd34": "Show Claude & GPT limits",
+  "f81489ec9242b614": "Claude & GPT",
   "a16b48709357a5a7": "Nutzung verwalten",
-  "a00e74aaa421c524": "übrig",
   "0e34c3076c08feb2": [
     {
       "t": "span",
@@ -12690,6 +12693,8 @@
       "v": "v"
     }
   ],
+  "a00e74aaa421c524": "übrig",
+  "dd47d8b5570030a6": "Claude & GPT limits are hidden.",
   "8bd6f07136317c8f": "Kein Anbieter in den ausgewählten Umgebungen meldet Abo-Limits.",
   "87f5d0c61b335f38": "Nutzung in ChatGPT mit deinem verbundenen Konto ansehen.",
   "5b4c71b36b979e80": "Kosten",

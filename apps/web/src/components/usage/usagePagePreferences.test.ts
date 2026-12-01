@@ -24,9 +24,21 @@ afterEach(() => {
 });
 
 describe("Usage page preferences", () => {
-  it("round-trips hidden providers and reads older saves without them", () => {
-    saveUsagePagePreferences({ metric: "cost", windowDays: 7, hiddenProviders: ["codex"] });
-    expect(readUsagePagePreferences().hiddenProviders).toEqual(["codex"]);
+  it("round-trips hidden providers, limits layout, and Antigravity Claude/GPT visibility", () => {
+    saveUsagePagePreferences({
+      metric: "cost",
+      windowDays: 7,
+      hiddenProviders: ["codex"],
+      limitsLayout: "windows",
+      showAntigravityClaudeGptLimits: false,
+    });
+    expect(readUsagePagePreferences()).toEqual({
+      metric: "cost",
+      windowDays: 7,
+      hiddenProviders: ["codex"],
+      limitsLayout: "windows",
+      showAntigravityClaudeGptLimits: false,
+    });
 
     values.set(key, '{"metric":"tokens","windowDays":30}');
     expect(readUsagePagePreferences()).toEqual({ metric: "tokens", windowDays: 30 });
@@ -37,6 +49,7 @@ describe("Usage page preferences", () => {
     "not-json",
     '{"metric":"unknown","windowDays":7}',
     '{"metric":"cost","windowDays":365}',
+    '{"metric":"limits","windowDays":30,"limitsLayout":"grid"}',
   ])("replaces invalid preferences on the next save: %s", (value) => {
     values.set(key, value);
     expect(readUsagePagePreferences()).toEqual({ metric: "limits", windowDays: 30 });

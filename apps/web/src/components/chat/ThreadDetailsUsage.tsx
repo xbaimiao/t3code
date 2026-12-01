@@ -29,6 +29,7 @@ import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
+import { useUsagePagePreferences } from "../usage/usagePagePreferences";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import {
@@ -69,11 +70,17 @@ export function ThreadDetailsUsage({
   sources,
 }: Omit<ThreadDetailsUsageInput, "contextWindow"> & { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
+  const [usagePreferences] = useUsagePagePreferences();
+  const showAntigravityClaudeGptLimits = usagePreferences.showAntigravityClaudeGptLimits !== false;
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
-  const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
+  const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now, {
+    showAntigravityClaudeGptLimits,
+  });
   const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
-  if (!resolved && quotas.length === 0) return null;
+  const hasVisibleResolved =
+    resolved !== null && (resolved.kind !== "pool" || resolved.windows.length > 0);
+  if (!hasVisibleResolved && quotas.length === 0) return null;
 
   return (
     <ThreadDetailsSection
