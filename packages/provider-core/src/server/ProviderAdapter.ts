@@ -34,6 +34,7 @@ import {
   RuntimeRequestId,
   RunAttemptId,
   RunId,
+  ThreadContextUsageBreakdown,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -880,6 +881,9 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly readThreadSnapshot: (
     input: ProviderAdapterV2ReadThreadSnapshotInput,
   ) => Effect.Effect<ProviderAdapterV2ThreadSnapshot, ProviderAdapterV2Error>;
+  readonly getContextUsageBreakdown?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+  }) => Effect.Effect<ThreadContextUsageBreakdown | null, ProviderAdapterV2Error>;
   readonly uploadFeedback?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly reason?: string;

@@ -138,6 +138,7 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
+import { getThreadContextUsageBreakdown } from "./orchestration-v2/ContextUsageBreakdown.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
@@ -2226,6 +2227,19 @@ export const layerWsRpc = (
           getOrchestrationV2ArchivedShellSnapshot,
         [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input) =>
           readOmittableShellRows({ familyOf: input.threadId }, "Failed to load the thread family"),
+        [ORCHESTRATION_V2_WS_METHODS.getThreadContextUsageBreakdown]: (input) =>
+          getThreadContextUsageBreakdown({
+            threadId: input.threadId,
+            stateDir: config.stateDir,
+            threadManagement,
+            providerSessionManager,
+            resolveProjectCwd: (projectId) =>
+              projectService.getById(projectId).pipe(
+                Effect.map(Option.map((project) => project.workspaceRoot)),
+                Effect.map(Option.getOrNull),
+                Effect.orElseSucceed(() => null),
+              ),
+          }),
         [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: (input) =>
           threadManagement.getThreadLinkMetadata(input.threadIds).pipe(
             Effect.mapError(

@@ -63,11 +63,13 @@ import {
   type SpawnedProcess as ClaudeSpawnedProcess,
   type SDKAssistantMessage,
   type SDKAPIRetryMessage,
+  type SDKControlGetContextUsageResponse,
   type SDKMessage,
   type SDKRateLimitInfo,
   type SDKResultMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { mapClaudeContextUsageBreakdown } from "../claudeContextUsageBreakdown.ts";
 import type {
   AskUserQuestionInput,
   WebSearchOutput,
@@ -874,6 +876,10 @@ export interface ClaudeAgentSdkQuerySession {
   }) => Effect.Effect<unknown, ClaudeAgentSdkQueryRunnerError>;
   readonly listPermissionRules: Effect.Effect<
     ReadonlyArray<ClaudePermissionRule>,
+    ClaudeAgentSdkQueryRunnerError
+  >;
+  readonly getContextUsage?: Effect.Effect<
+    SDKControlGetContextUsageResponse,
     ClaudeAgentSdkQueryRunnerError
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
@@ -2259,6 +2265,10 @@ export const layerQueryRunner: Layer.Layer<
           Effect.map(({ state }) => state.rules),
           Effect.mapError((cause) => queryRunnerError(cause, "listPermissionRules")),
         ),
+        getContextUsage: Effect.tryPromise({
+          try: () => queryRuntime.getContextUsage({ detail: "full" }),
+          catch: (cause) => queryRunnerError(cause, "getContextUsage"),
+        }),
         interrupt: Effect.tryPromise({
           try: () => queryRuntime.interrupt(),
           catch: (cause) => queryRunnerError(cause, "interrupt"),
@@ -16259,6 +16269,26 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 cause: "Claude V2 adapter does not implement snapshots.",
               }),
             ),
+          getContextUsageBreakdown: Effect.fn("ClaudeAdapterV2.getContextUsageBreakdown")(
+            function* (breakdownInput) {
+              const liveQuery = yield* liveQueryForThread(breakdownInput.providerThread).pipe(
+                Effect.orElseSucceed(() => null),
+              );
+              if (liveQuery === null || liveQuery.query.getContextUsage === undefined) {
+                return null;
+              }
+              const response = yield* liveQuery.query.getContextUsage.pipe(
+                Effect.timeoutOrElse({
+                  duration: "5 seconds",
+                  orElse: () => Effect.succeed(null),
+                }),
+                Effect.orElseSucceed(() => null),
+              );
+              if (response === null) return null;
+              const now = yield* DateTime.now;
+              return mapClaudeContextUsageBreakdown(response, DateTime.formatIso(now));
+            },
+          ),
           rollbackThread: Effect.fn("ClaudeAdapterV2.rollbackThread")(
             function* (rollbackInput) {
               const currentTurn = yield* Ref.get(activeTurn);

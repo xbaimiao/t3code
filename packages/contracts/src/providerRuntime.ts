@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IsoDateTime, NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 const TrimmedNonEmptyStringSchema = TrimmedNonEmptyString;
 
@@ -52,6 +52,53 @@ export const ThreadTokenUsageSnapshot = Schema.Struct({
   ),
 });
 export type ThreadTokenUsageSnapshot = typeof ThreadTokenUsageSnapshot.Type;
+
+export const ThreadContextUsageCategoryId = Schema.Literals([
+  "system_prompt",
+  "system_tools",
+  "mcp_tools",
+  "mcp_instructions",
+  "skills",
+  "rules",
+  "custom_agents",
+  "messages",
+  "autocompact_buffer",
+  "other",
+]);
+export type ThreadContextUsageCategoryId = typeof ThreadContextUsageCategoryId.Type;
+
+export const ThreadContextUsageCategoryKind = Schema.Literals(["used", "buffer", "deferred"]);
+export type ThreadContextUsageCategoryKind = typeof ThreadContextUsageCategoryKind.Type;
+
+export const ThreadContextUsageCategoryItem = Schema.Struct({
+  name: TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(200)),
+  tokens: NonNegativeInt,
+  detail: Schema.optional(TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(160))),
+});
+export type ThreadContextUsageCategoryItem = typeof ThreadContextUsageCategoryItem.Type;
+
+export const ThreadContextUsageCategory = Schema.Struct({
+  id: ThreadContextUsageCategoryId,
+  label: Schema.optional(TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(120))),
+  tokens: NonNegativeInt,
+  estimated: Schema.Boolean,
+  kind: ThreadContextUsageCategoryKind,
+  itemCount: Schema.optional(NonNegativeInt),
+  items: Schema.optional(Schema.Array(ThreadContextUsageCategoryItem)),
+});
+export type ThreadContextUsageCategory = typeof ThreadContextUsageCategory.Type;
+
+/** Exact for providers exposing a native breakdown (Claude); locally estimated for others (e.g. Antigravity). */
+export const ThreadContextUsageBreakdown = Schema.Struct({
+  accuracy: Schema.Literals(["exact", "estimated"]),
+  driver: Schema.optional(TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(64))),
+  totalTokens: NonNegativeInt,
+  maxTokens: Schema.NullOr(PositiveInt),
+  autoCompactThreshold: Schema.NullOr(PositiveInt),
+  categories: Schema.Array(ThreadContextUsageCategory),
+  measuredAt: IsoDateTime,
+});
+export type ThreadContextUsageBreakdown = typeof ThreadContextUsageBreakdown.Type;
 
 // Input includes cache reads/writes; output includes the optional reasoningTokens subset.
 const TurnTokenUsageCommonFields = {

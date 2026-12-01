@@ -96,7 +96,7 @@ import {
   ToolActivityIcon,
   ToolActivitySource,
 } from "./providerRuntime.ts";
-import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
+import { ThreadContextUsageBreakdown, ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
 
 export const OrchestrationV2Actor = Schema.Literals(["user", "agent", "system"]);
 export type OrchestrationV2Actor = typeof OrchestrationV2Actor.Type;
@@ -4263,6 +4263,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   searchThreadStream: "orchestration.searchThreadStream",
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadFamily: "orchestration.getThreadFamily",
+  getThreadContextUsageBreakdown: "orchestration.getThreadContextUsageBreakdown",
   getThreadTitles: "orchestration.getThreadTitles",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
@@ -4398,6 +4399,12 @@ export const OrchestrationV2GetThreadFamilyInput = Schema.Struct({
   threadId: ThreadId,
 });
 export type OrchestrationV2GetThreadFamilyInput = typeof OrchestrationV2GetThreadFamilyInput.Type;
+
+export const OrchestrationV2GetThreadContextUsageBreakdownInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type OrchestrationV2GetThreadContextUsageBreakdownInput =
+  typeof OrchestrationV2GetThreadContextUsageBreakdownInput.Type;
 
 /**
  * The active threads that share the requested thread's `lineage.rootThreadId`: the root, its
@@ -4949,6 +4956,10 @@ export const OrchestrationV2RpcSchemas = {
   getThreadFamily: {
     input: OrchestrationV2GetThreadFamilyInput,
     output: OrchestrationV2ThreadFamily,
+  },
+  getThreadContextUsageBreakdown: {
+    input: OrchestrationV2GetThreadContextUsageBreakdownInput,
+    output: Schema.NullOr(ThreadContextUsageBreakdown),
   },
   getThreadTitles: {
     input: OrchestrationV2GetThreadTitlesInput,
