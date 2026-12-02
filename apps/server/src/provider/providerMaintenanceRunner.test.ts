@@ -1075,6 +1075,8 @@ describe("providerMaintenanceRunner", () => {
           generateBranchName: () => Effect.die("unused"),
           generateReviewGuide: () => Effect.die("unused"),
           generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generatePromptSuggestion: () => Effect.die("unused"),
+          generatePromptOptimization: () => Effect.die("unused"),
           generateThreadTitle: () =>
             Effect.sync(() => {
               log.push("text generation spawned provider");

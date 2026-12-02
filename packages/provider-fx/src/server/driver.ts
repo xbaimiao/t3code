@@ -60,6 +60,8 @@ const unsupportedTextGeneration: ProviderTextGeneration = (() => {
     generateThreadTitle: () => unsupported("generateThreadTitle"),
     generateReviewGuide: () => unsupported("generateReviewGuide"),
     generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
+    generatePromptSuggestion: () => unsupported("generatePromptSuggestion"),
+    generatePromptOptimization: () => unsupported("generatePromptOptimization"),
   };
 })();
 

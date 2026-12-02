@@ -327,6 +327,7 @@ import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
+import { ComposerPromptOptimizeButton } from "./ComposerPromptOptimizeButton";
 import { useFreshSessionArmed } from "./freshSessionArms";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
@@ -2017,6 +2018,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return true;
   };
   const applyPromptReplacementStable = useStableCallback(applyPromptReplacement);
+  const readPromptForOptimizeStable = useStableCallback(() => promptRef.current);
+  const applyOptimizedPromptStable = useStableCallback(
+    (originalPrompt: string, optimizedPrompt: string) => {
+      if (promptRef.current !== originalPrompt) return false;
+      return applyPromptReplacement(0, promptRef.current.length, optimizedPrompt, {
+        expectedText: originalPrompt,
+      });
+    },
+  );
+  const restoreOriginalPromptStable = useStableCallback((originalPrompt: string) =>
+    applyPromptReplacement(0, promptRef.current.length, originalPrompt),
+  );
+  const promptOptimizeTargetKey =
+    typeof composerDraftTarget === "string"
+      ? `draft:${composerDraftTarget}`
+      : scopedThreadKey(composerDraftTarget);
 
   const readComposerSnapshot = (): {
     value: string;
@@ -4336,6 +4353,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
+                    {!dictationTakesFooter &&
+                    !isComposerApprovalState &&
+                    !isChoiceOnlyPendingQuestion &&
+                    !activePendingProgress ? (
+                      <ComposerPromptOptimizeButton
+                        environmentId={environmentId}
+                        threadId={activeThreadId}
+                        projectId={activeProjectId}
+                        draftTargetKey={promptOptimizeTargetKey}
+                        prompt={prompt}
+                        compact={isComposerPrimaryActionsCompact}
+                        disabled={
+                          !canOperateThread ||
+                          isSendBusy ||
+                          projectSelectionRequired ||
+                          speechInput.freezesEditor ||
+                          activePendingIsResponding
+                        }
+                        readPrompt={readPromptForOptimizeStable}
+                        onApplyOptimizedPrompt={applyOptimizedPromptStable}
+                        onRestoreOriginalPrompt={restoreOriginalPromptStable}
+                      />
+                    ) : null}
                     {speechInput.available ? (
                       <>
                         <ComposerSpeechRecordingPill

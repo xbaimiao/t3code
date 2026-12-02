@@ -252,6 +252,10 @@ const STEPS = [msg("Connect", { $context: "wizard step" }), msg("Use it")] as co
 const TASKS = [
   { key: "textGenerationModelSelection", label: msg("Thread titles and other generated text") },
   {
+    key: "promptAssistantModelSelection",
+    label: msg("Prompt optimization and next-prompt suggestions"),
+  },
+  {
     key: "sourceControlWriterModelSelection",
     label: msg("Commit messages, pull requests, and branch names"),
   },

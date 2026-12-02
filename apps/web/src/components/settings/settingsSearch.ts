@@ -601,7 +601,9 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Suggest next prompt"),
     to: "/settings/labs",
     scope: "environment",
-    searchTerms: [msg("beta tab autocomplete predict next message claude codex ghost text")],
+    searchTerms: [
+      msg("beta tab autocomplete predict next message claude codex antigravity ghost text"),
+    ],
   },
   {
     id: "simlock-hosts",
@@ -997,6 +999,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/threads",
     scope: "project-defaults",
     searchTerms: [msg("generated thread titles source control content default provider")],
+  },
+  {
+    id: "prompt-assistant-model",
+    title: msg("Prompt helper model"),
+    to: "/settings/threads",
+    scope: "project-defaults",
+    searchTerms: [msg("prompt optimize refine rewrite suggest next prompt antigravity model")],
   },
   {
     id: "thread-title-instructions",

@@ -417,6 +417,12 @@ export function makeManagedProviders(
       reviewGuideModelSelection: allowedSelection(settings, settings.reviewGuideModelSelection)
         ? settings.reviewGuideModelSelection
         : null,
+      promptAssistantModelSelection: allowedSelection(
+        settings,
+        settings.promptAssistantModelSelection,
+      )
+        ? settings.promptAssistantModelSelection
+        : null,
     };
     cache.set(settings, result);
     return result;

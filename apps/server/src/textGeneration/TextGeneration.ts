@@ -29,6 +29,10 @@ export type {
   CommitMessageGenerationResult,
   PrContentGenerationInput,
   PrContentGenerationResult,
+  PromptOptimizationGenerationInput,
+  PromptOptimizationGenerationResult,
+  PromptSuggestionGenerationInput,
+  PromptSuggestionGenerationResult,
   ReviewGuideGenerationInput,
   ReviewGuideGenerationResult,
   ThreadTitleGenerationInput,
@@ -47,7 +51,9 @@ type TextGenerationOp =
   | "generateBranchName"
   | "generateThreadTitle"
   | "generateReviewGuide"
-  | "generateTranscriptionPostProcessing";
+  | "generateTranscriptionPostProcessing"
+  | "generatePromptSuggestion"
+  | "generatePromptOptimization";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -217,6 +223,28 @@ export const make = Effect.gen(function* () {
           service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
       );
     }),
+    generatePromptSuggestion: Effect.fn("TextGeneration.generatePromptSuggestion")(
+      function (input) {
+        return generate(
+          "generatePromptSuggestion",
+          input.modelSelection,
+          input.projectId,
+          (service, modelSelection) =>
+            service.generatePromptSuggestion({ ...input, modelSelection }),
+        );
+      },
+    ),
+    generatePromptOptimization: Effect.fn("TextGeneration.generatePromptOptimization")(
+      function (input) {
+        return generate(
+          "generatePromptOptimization",
+          input.modelSelection,
+          input.projectId,
+          (service, modelSelection) =>
+            service.generatePromptOptimization({ ...input, modelSelection }),
+        );
+      },
+    ),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
       return generate(
         "generateThreadTitle",

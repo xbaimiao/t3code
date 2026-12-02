@@ -294,6 +294,7 @@ import {
   OrchestrationV2GetNativeChildWorkError,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
+  OrchestrationV2OptimizePromptError,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2CommandOutputError,
@@ -2402,6 +2403,12 @@ const WsOrchestrationV2SubscribePromptSuggestionRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2OptimizePromptRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.optimizePrompt, {
+  payload: OrchestrationV2RpcSchemas.optimizePrompt.input,
+  success: OrchestrationV2RpcSchemas.optimizePrompt.output,
+  error: Schema.Union([OrchestrationV2OptimizePromptError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeTerminalMetadataRpc = Rpc.make(WS_METHODS.subscribeTerminalMetadata, {
   payload: Schema.Struct({}),
   success: TerminalMetadataStreamEvent,
@@ -2864,4 +2871,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
+  WsOrchestrationV2OptimizePromptRpc,
 ).middleware(RpcScopeAuthorization);

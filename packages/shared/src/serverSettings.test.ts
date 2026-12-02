@@ -23,6 +23,7 @@ import {
   resolveModelPreferences,
   isModelSelectionProviderEnabled,
   parsePersistedServerObservabilitySettings,
+  resolvePromptAssistantModelSelection,
   resolveReviewGuideModelSelection,
   resolveSourceControlWriterModelSelection,
   resolveSpeechPostProcessingModelSelection,
@@ -444,11 +445,13 @@ describe("serverSettings helpers", () => {
       },
       sourceControlWriterModelSelection: selection,
       reviewGuideModelSelection: selection,
+      promptAssistantModelSelection: selection,
       speechPostProcessingModelSelection: selection,
     });
     // A text generator has no provider snapshot; an empty list must not read as unusable.
     const on = settings(true);
     expect(resolveSourceControlWriterModelSelection(on, [], null)).toBe(selection);
+    expect(resolvePromptAssistantModelSelection(on, [], null)).toBe(selection);
     expect(resolveSpeechPostProcessingModelSelection(on, [])).toBe(selection);
     expect(resolveReviewGuideModelSelection(on, [], null)).toBe(selection);
     expect(
@@ -461,6 +464,9 @@ describe("serverSettings helpers", () => {
 
     const off = settings(false);
     expect(resolveSourceControlWriterModelSelection(off, [], null)).toBe(
+      off.textGenerationModelSelection,
+    );
+    expect(resolvePromptAssistantModelSelection(off, [], null)).toBe(
       off.textGenerationModelSelection,
     );
     expect(resolveSpeechPostProcessingModelSelection(off, [])).toBe(
@@ -1092,6 +1098,78 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
     expect(
       applyServerSettingsPatch(pinned, { speechPostProcessingModelSelection: null })
         .speechPostProcessingModelSelection,
+    ).toBeNull();
+  });
+});
+
+describe("resolvePromptAssistantModelSelection", () => {
+  it("follows the text generation model until a usable prompt helper model is set", () => {
+    const projectId = ProjectId.make("project-1");
+    const textGeneration = createModelSelection(ProviderInstanceId.make("codex"), "gpt-6-luna");
+    const dedicated = createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-haiku", [
+      { id: "effort", value: "low" },
+    ]);
+    const base = { ...DEFAULT_SERVER_SETTINGS, textGenerationModelSelection: textGeneration };
+    expect(resolvePromptAssistantModelSelection(base, undefined, projectId)).toBe(textGeneration);
+
+    const pinned = applyServerSettingsPatch(base, { promptAssistantModelSelection: dedicated });
+    expect(resolvePromptAssistantModelSelection(pinned, undefined, projectId)).toEqual(dedicated);
+
+    // Disabled provider instance falls back to textGenerationModelSelection.
+    expect(
+      resolvePromptAssistantModelSelection(
+        {
+          ...pinned,
+          providerInstances: {
+            [ProviderInstanceId.make("claudeAgent")]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: false,
+              config: {},
+            },
+          },
+        },
+        undefined,
+        projectId,
+      ),
+    ).toBe(textGeneration);
+
+    // Project-level disabled provider instance also falls back.
+    expect(
+      resolvePromptAssistantModelSelection(
+        {
+          ...pinned,
+          projectSettingsOverrides: {
+            [projectId]: {
+              providerInstances: {
+                [ProviderInstanceId.make("claudeAgent")]: { enabled: false },
+              },
+            },
+          },
+        },
+        undefined,
+        projectId,
+      ),
+    ).toBe(textGeneration);
+
+    // Non-text-generation-capable provider snapshot falls back.
+    expect(
+      resolvePromptAssistantModelSelection(
+        pinned,
+        [
+          {
+            instanceId: "claudeAgent",
+            enabled: true,
+            installed: true,
+            supportsTextGeneration: false,
+          },
+        ] as never,
+        projectId,
+      ),
+    ).toBe(textGeneration);
+
+    expect(
+      applyServerSettingsPatch(pinned, { promptAssistantModelSelection: null })
+        .promptAssistantModelSelection,
     ).toBeNull();
   });
 });

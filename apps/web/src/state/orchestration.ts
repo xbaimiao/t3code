@@ -18,3 +18,8 @@ export const threadContextUsageBreakdownRead = createEnvironmentRpcCommand(conne
   label: "environment-data:orchestration:thread-context-usage-breakdown-read",
   tag: ORCHESTRATION_V2_WS_METHODS.getThreadContextUsageBreakdown,
 });
+
+export const optimizeComposerPrompt = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:orchestration:optimize-prompt",
+  tag: ORCHESTRATION_V2_WS_METHODS.optimizePrompt,
+});

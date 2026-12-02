@@ -38,6 +38,7 @@ import {
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolvePastedPath } from "@t3tools/shared/path";
+import { resolvePromptAssistantModelSelection } from "@t3tools/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
@@ -2148,7 +2149,7 @@ export function ThreadsSettingsPanel() {
     settings,
     providers: serverProviders.filter((provider) => provider.supportsTextGeneration !== false),
     projectId: target?.projectId ?? null,
-    selections: [settings.textGenerationModelSelection],
+    selections: [settings.textGenerationModelSelection, settings.promptAssistantModelSelection],
   });
   const textGenerationProviders = textGenerationTargets.providers;
   const textGenerationModelSelection = resolveAppModelSelectionState(
@@ -2174,6 +2175,28 @@ export function ThreadsSettingsPanel() {
     textGenInstanceId,
     textGenModel,
   );
+  const usesDedicatedPromptAssistantModel = settings.promptAssistantModelSelection !== null;
+  const promptAssistantModelSelection = resolveAppModelSelectionState(
+    {
+      ...settings,
+      textGenerationModelSelection: resolvePromptAssistantModelSelection(
+        settings,
+        textGenerationProviders,
+        target?.projectId ?? null,
+      ),
+    },
+    textGenerationProviders,
+    textGenerationTargets.entries,
+  );
+  const promptAssistantInstanceEntry = textGenerationModelInstanceEntries.find(
+    (entry) => entry.instanceId === promptAssistantModelSelection.instanceId,
+  );
+  const promptAssistantModelOptionsByInstance = getTextGenerationModelOptionsByInstance(
+    settings,
+    textGenerationProviders,
+    promptAssistantModelSelection.instanceId,
+    promptAssistantModelSelection.model,
+  );
   const isTextGenerationModelDirty = !Equal.equals(
     settings.textGenerationModelSelection ?? null,
     DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection ?? null,
@@ -2185,6 +2208,7 @@ export function ThreadsSettingsPanel() {
   );
   const mixedAddProjectBaseDirectory = useScopedSettingsMixed(["addProjectBaseDirectory"]);
   const mixedTextGenerationModel = useScopedSettingsMixed(["textGenerationModelSelection"]);
+  const mixedPromptAssistantModel = useScopedSettingsMixed(["promptAssistantModelSelection"]);
 
   return (
     <SettingsPageContainer>
@@ -2503,6 +2527,127 @@ export function ThreadsSettingsPanel() {
                     }}
                   />
                 ) : null}
+              </div>
+            )
+          }
+        />
+        <SettingsRow
+          serverScoped
+          settingKeys={["promptAssistantModelSelection"]}
+          {...setting("prompt-assistant-model")}
+          description={gt(
+            "Model for composer prompt optimization and fallback next-prompt suggestions (such as Antigravity). When disabled, reuses the text generation model above.",
+          )}
+          control={
+            !hasServerTargets ? (
+              <span className="text-sm text-muted-foreground">
+                <T>Connect an environment to choose its prompt helper model.</T>
+              </span>
+            ) : (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {(usesDedicatedPromptAssistantModel || mixedPromptAssistantModel) &&
+                !hasTextGenerationProvider ? (
+                  <span className="text-sm text-muted-foreground">
+                    <T>No text generation providers available.</T>
+                  </span>
+                ) : null}
+                {(usesDedicatedPromptAssistantModel || mixedPromptAssistantModel) &&
+                hasTextGenerationProvider ? (
+                  <ProviderModelPicker
+                    environmentId={environmentId}
+                    activeInstanceId={promptAssistantModelSelection.instanceId}
+                    model={promptAssistantModelSelection.model}
+                    lockedProvider={null}
+                    instanceEntries={textGenerationModelInstanceEntries}
+                    modelOptionsByInstance={promptAssistantModelOptionsByInstance}
+                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                    triggerAriaLabel={gt("Prompt helper model")}
+                    {...(mixedPromptAssistantModel ? { triggerLabel: gt("Mixed") } : {})}
+                    getModelDisabledReason={textGenerationModelDisabledReason}
+                    {...(environmentId
+                      ? {
+                          onOpenProviderSetup: (instanceId: ProviderInstanceId) => {
+                            void navigate({
+                              to: "/settings/providers",
+                              search: { environmentId, instanceId },
+                            });
+                          },
+                        }
+                      : {})}
+                    onInstanceModelChange={(instanceId, model) => {
+                      const reason = textGenerationModelDisabledReason(instanceId, model);
+                      if (reason) {
+                        toastManager.add({
+                          type: "error",
+                          title: gt("Prompt helper model not saved"),
+                          description: reason,
+                        });
+                        return;
+                      }
+                      updateSettings({
+                        promptAssistantModelSelection: pickModelSelection(
+                          mixedPromptAssistantModel ? null : promptAssistantModelSelection,
+                          instanceId,
+                          model,
+                        ),
+                      });
+                    }}
+                  />
+                ) : null}
+                {usesDedicatedPromptAssistantModel &&
+                hasTextGenerationProvider &&
+                !mixedPromptAssistantModel &&
+                promptAssistantInstanceEntry ? (
+                  <TraitsPicker
+                    provider={promptAssistantInstanceEntry.driverKind}
+                    models={promptAssistantInstanceEntry.models}
+                    model={promptAssistantModelSelection.model}
+                    modelOptions={promptAssistantModelSelection.options ?? []}
+                    allowPromptInjectedEffort={false}
+                    includePlanAgent={selectsPlanAgent(promptAssistantModelSelection.options)}
+                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                    onModelOptionsChange={(nextOptions) =>
+                      updateSettings({
+                        promptAssistantModelSelection: createModelSelection(
+                          promptAssistantModelSelection.instanceId,
+                          promptAssistantModelSelection.model,
+                          nextOptions,
+                        ),
+                      })
+                    }
+                  />
+                ) : null}
+                <Switch
+                  mixed={mixedPromptAssistantModel}
+                  checked={mixedPromptAssistantModel ? false : usesDedicatedPromptAssistantModel}
+                  disabled={!usesDedicatedPromptAssistantModel && !hasTextGenerationProvider}
+                  onCheckedChange={(checked) => {
+                    if (checked) {
+                      const reason = textGenerationModelDisabledReason(
+                        textGenerationModelSelection.instanceId,
+                        textGenerationModelSelection.model,
+                      );
+                      if (reason) {
+                        toastManager.add({
+                          type: "error",
+                          title: gt("Prompt helper model not saved"),
+                          description: reason,
+                        });
+                        return;
+                      }
+                    }
+                    updateSettings({
+                      promptAssistantModelSelection: checked
+                        ? createModelSelection(
+                            textGenerationModelSelection.instanceId,
+                            textGenerationModelSelection.model,
+                            textGenerationModelSelection.options,
+                          )
+                        : null,
+                    });
+                  }}
+                  aria-label={gt("Use a separate prompt helper model")}
+                />
               </div>
             )
           }

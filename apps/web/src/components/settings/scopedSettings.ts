@@ -358,6 +358,7 @@ export function planScopedSettingsPatch(
                   isPlainObject(value) &&
                   isPlainObject(base) &&
                   (key === "defaultModelSelection" ||
+                    key === "promptAssistantModelSelection" ||
                     key === "sourceControlWriterModelSelection" ||
                     key === "reviewGuideModelSelection" ||
                     key === "textGenerationModelSelection") &&

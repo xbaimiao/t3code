@@ -85,6 +85,46 @@ export function sanitizeThreadTitle(raw: string): string {
   return `${normalized.slice(0, end).trimEnd()}...`;
 }
 
+const MAX_PROMPT_SUGGESTION_CHARS = 160;
+
+export function sanitizePromptSuggestion(raw: string): string {
+  const normalized = raw
+    .trim()
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^(['"`“「])((?:(?!\1).)*)(['"`”」])$/, (match, open, inner, close) => {
+      const pairs: Record<string, string> = {
+        "'": "'",
+        '"': '"',
+        "`": "`",
+        "“": "”",
+        "「": "」",
+      };
+      return pairs[open] === close ? inner : match;
+    })
+    .trim();
+
+  if (
+    normalized.length === 0 ||
+    normalized.toLowerCase() === "suggestion" ||
+    normalized.startsWith("Delegated task")
+  ) {
+    return "";
+  }
+
+  if (normalized.length <= MAX_PROMPT_SUGGESTION_CHARS) {
+    return normalized;
+  }
+
+  let end = MAX_PROMPT_SUGGESTION_CHARS;
+  const previous = normalized.charCodeAt(end - 1);
+  const next = normalized.charCodeAt(end);
+  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    end -= 1;
+  }
+  return normalized.slice(0, end).trimEnd();
+}
+
 function cliLabel(cliName: string): string {
   const capitalized = cliName.charAt(0).toUpperCase() + cliName.slice(1);
   return `${capitalized} CLI (\`${cliName}\`)`;

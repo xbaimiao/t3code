@@ -241,6 +241,16 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.generateTranscriptionPostProcessing(input),
         v2: v2.generateTranscriptionPostProcessing(input),
       }),
+    generatePromptSuggestion: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.generatePromptSuggestion(input),
+        v2: v2.generatePromptSuggestion(input),
+      }),
+    generatePromptOptimization: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.generatePromptOptimization(input),
+        v2: v2.generatePromptOptimization(input),
+      }),
   };
 }
 

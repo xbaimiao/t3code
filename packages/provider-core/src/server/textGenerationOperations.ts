@@ -10,11 +10,14 @@ import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
+  buildPromptOptimizationPrompt,
+  buildPromptSuggestionPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
 } from "./textGenerationPrompts.ts";
 import {
   sanitizeCommitSubject,
+  sanitizePromptSuggestion,
   sanitizePrTitle,
   sanitizeThreadTitle,
 } from "./textGenerationUtils.ts";
@@ -189,6 +192,36 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
       });
     });
 
+  const generatePromptSuggestion: ProviderTextGeneration["generatePromptSuggestion"] = Effect.fn(
+    `${name}.generatePromptSuggestion`,
+  )(function* (input) {
+    const generated = yield* run({
+      operation: "generatePromptSuggestion",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      ...buildPromptSuggestionPrompt({
+        conversation: input.conversation,
+        projectTitle: input.projectTitle,
+      }),
+    });
+    return { suggestion: sanitizePromptSuggestion(generated.suggestion) };
+  });
+
+  const generatePromptOptimization: ProviderTextGeneration["generatePromptOptimization"] =
+    Effect.fn(`${name}.generatePromptOptimization`)(function* (input) {
+      const generated = yield* run({
+        operation: "generatePromptOptimization",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        ...buildPromptOptimizationPrompt({
+          prompt: input.prompt,
+          conversation: input.conversation,
+          projectTitle: input.projectTitle,
+        }),
+      });
+      return { prompt: generated.prompt.trim() };
+    });
+
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = Effect.fn(
     `${name}.generateReviewGuide`,
   )(function* (input) {
@@ -208,5 +241,7 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generatePromptSuggestion,
+    generatePromptOptimization,
   } satisfies ProviderTextGeneration;
 }

@@ -4279,6 +4279,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   subscribeThread: "orchestration.subscribeThread",
   subscribeCommandOutput: "orchestration.subscribeCommandOutput",
   subscribePromptSuggestion: "orchestration.subscribePromptSuggestion",
+  optimizePrompt: "orchestration.optimizePrompt",
 } as const;
 
 export const OrchestrationV2SubscribeCommandOutputInput = Schema.Struct({
@@ -4317,6 +4318,26 @@ export const OrchestrationV2PromptSuggestion = Schema.NullOr(
   Schema.Struct({ runId: RunId, text: Schema.String }),
 );
 export type OrchestrationV2PromptSuggestion = typeof OrchestrationV2PromptSuggestion.Type;
+
+export const OrchestrationV2OptimizePromptInput = Schema.Struct({
+  prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200_000)),
+  threadId: Schema.optionalKey(ThreadId),
+  projectId: Schema.optionalKey(ProjectId),
+});
+export type OrchestrationV2OptimizePromptInput = typeof OrchestrationV2OptimizePromptInput.Type;
+
+export const OrchestrationV2OptimizePromptResult = Schema.Struct({
+  prompt: Schema.String,
+});
+export type OrchestrationV2OptimizePromptResult = typeof OrchestrationV2OptimizePromptResult.Type;
+
+export class OrchestrationV2OptimizePromptError extends Schema.TaggedError<OrchestrationV2OptimizePromptError>()(
+  "OrchestrationV2OptimizePromptError",
+  {
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
 
 export const OrchestrationV2ArchivedShellSnapshot = Schema.Struct({
   schemaVersion: PositiveInt,
@@ -5020,6 +5041,10 @@ export const OrchestrationV2RpcSchemas = {
   subscribePromptSuggestion: {
     input: OrchestrationV2SubscribePromptSuggestionInput,
     output: OrchestrationV2PromptSuggestion,
+  },
+  optimizePrompt: {
+    input: OrchestrationV2OptimizePromptInput,
+    output: OrchestrationV2OptimizePromptResult,
   },
 } as const;
 
