@@ -14,6 +14,7 @@ import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -61,6 +62,14 @@ const UPDATE_CHECK_INTERVAL = 60 * 60 * 1000;
 const FREE_SPACE_MARGIN = 256 * 1024 * 1024;
 const RECORD_MAX_BYTES = 8 * 1024;
 const RELEASE_RECORD = ".install-complete.json";
+const DEFAULT_LOCK_RETRIES = { retries: 60, minTimeout: 25, maxTimeout: 150 } as const;
+// Cover proper-lockfile's 30s stale window after a crash while staying responsive to brief contention.
+const STARTUP_RECONCILE_RETRY_DELAYS: ReadonlyArray<Duration.Input> = [
+  "250 millis",
+  "250 millis",
+  "500 millis",
+  ...Array.from({ length: 35 }, () => "1 second" as const),
+];
 const LARGE_PAGE_KERNEL_MESSAGE =
   "Google's linux-arm64 Antigravity runtime needs a kernel with 4 KiB memory pages, and this kernel uses larger pages (as on Asahi Linux or Raspberry Pi 5). Use a remote environment or a custom Antigravity executable.";
 
@@ -218,6 +227,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   const gate = yield* Semaphore.make(1);
   const leases = new Map<string, number>();
   let running: { readonly operationId: string; readonly fiber: Fiber.Fiber<void> } | undefined;
+  let startupReconcileSuperseded = false;
   const state = yield* SubscriptionRef.make<ProviderInstallState>({
     driver: DRIVER,
     operationId: null,
@@ -393,6 +403,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   const withManagedLock = <A, E, R>(
     operation: "activate" | "remove" | "resolve",
     effect: Effect.Effect<A, E, R>,
+    lockOptions?: { readonly wait?: boolean },
   ): Effect.Effect<A, E | AntigravityInstallationError, R> =>
     Effect.scoped(
       Effect.acquireRelease(
@@ -402,7 +413,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
               realpath: false,
               stale: 30_000,
               update: 10_000,
-              retries: { retries: 60, minTimeout: 25, maxTimeout: 150 },
+              retries: lockOptions?.wait === false ? 0 : DEFAULT_LOCK_RETRIES,
               onCompromised: () => {},
             }),
           catch: (cause) =>
@@ -813,8 +824,8 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       }),
     );
 
-  // Each update lands in its own directory. Best effort: a busy gate means a session is
-  // resolving, so the next start or update finishes the cleanup.
+  // Each update lands in its own directory. Best effort: leased or contended releases wait
+  // for the next startup reconciliation or update activation to finish cleanup.
   const pruneInactiveReleasesBody = Effect.gen(function* () {
     if ((yield* isSymlink(managedDirectory)) || (yield* isSymlink(versionsDirectory))) return;
     const active = yield* readRecord(activePath, ActiveRelease);
@@ -825,15 +836,6 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       yield* removeReleaseDirectory(directory).pipe(Effect.ignore);
     }
   });
-
-  const pruneInactiveReleases = Effect.gen(function* () {
-    if (!(yield* fs.exists(activePath))) return;
-    yield* withManagedLock("activate", pruneInactiveReleasesBody);
-  }).pipe(
-    gate.withPermitsIfAvailable(1),
-    Effect.ignore,
-    Effect.withSpan("AntigravityInstallation.pruneInactiveReleases"),
-  );
 
   const install = Effect.fn("AntigravityInstallation.install")(
     function* (asset: AntigravityCliReleaseAsset) {
@@ -1307,6 +1309,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
               ? "Downloading Google's official Antigravity runtime."
               : "Checking the installed runtime.",
         };
+        startupReconcileSuperseded = true;
         yield* SubscriptionRef.set(state, next);
         const work = (
           reuse === undefined
@@ -1389,6 +1392,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
               "Stop Antigravity sessions and sign-in flows before removing its managed runtime.",
             );
           }
+          startupReconcileSuperseded = true;
           if ((yield* fs.exists(managedDirectory)) || (yield* isSymlink(managedDirectory))) {
             const homeDirectory = yield* HostProcess.HomeDirectory;
             yield* withManagedLock(
@@ -1453,60 +1457,110 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     ),
   );
 
-  yield* Effect.gen(function* () {
+  // Inspect active release and prune inactive versions in one non-blocking lock attempt so a
+  // crash-orphaned or contended lock cannot stall server startup; retry in the background if busy.
+  const reconcileStartup = Effect.fn("AntigravityInstallation.reconcileStartup")(function* () {
+    if (startupReconcileSuperseded || isRunning(yield* SubscriptionRef.get(state))) {
+      return "done" as const;
+    }
     const canRemove = (yield* fs.exists(managedDirectory)) || (yield* isSymlink(managedDirectory));
-    yield* SubscriptionRef.update(state, (current) => ({ ...current, canRemove }));
-    if (!(yield* fs.exists(activePath))) return;
-    yield* gate.withPermit(
-      withManagedLock(
-        "activate",
-        Effect.gen(function* () {
-          if (!(yield* fs.exists(activePath))) {
-            const exists =
-              (yield* fs.exists(managedDirectory)) || (yield* isSymlink(managedDirectory));
-            yield* SubscriptionRef.update(state, (current) => ({
-              ...current,
-              canRemove: exists,
-            }));
-            return;
-          }
-          yield* ensureRealManagedRoot("activate");
-          const active = yield* readRecord(activePath, ActiveRelease);
-          const installed = yield* completedRelease(active.releaseId);
-          if (installed.managedVersionDirectory !== null) {
-            yield* lockReleaseDirectory(
-              installed.managedVersionDirectory,
-              installed.executablePath,
-              false,
-            );
-          }
-          yield* SubscriptionRef.update(state, (current) => ({
-            ...current,
-            installedVersion: installed.version,
-          }));
-        }),
-      ),
+    yield* SubscriptionRef.update(state, (current) =>
+      startupReconcileSuperseded || isRunning(current) ? current : { ...current, canRemove },
     );
-  }).pipe(
-    Effect.catch((cause) =>
-      isLockContentionError(cause)
-        ? Effect.void
-        : SubscriptionRef.update(
-            state,
-            (current) =>
-              ({
-                ...current,
-                phase: "failed",
-                message: isInstallationError(cause)
-                  ? cause.detail
-                  : "The managed Antigravity runtime is incomplete. Remove it and reinstall.",
-              }) satisfies ProviderInstallState,
-          ),
-    ),
-  );
+    if (!(yield* fs.exists(activePath))) return "done" as const;
+    return yield* gate
+      .withPermit(
+        Effect.gen(function* () {
+          if (startupReconcileSuperseded || isRunning(yield* SubscriptionRef.get(state))) {
+            return "done" as const;
+          }
+          return yield* withManagedLock(
+            "activate",
+            Effect.gen(function* () {
+              if (startupReconcileSuperseded || isRunning(yield* SubscriptionRef.get(state))) {
+                return "done" as const;
+              }
+              if (!(yield* fs.exists(activePath))) {
+                const exists =
+                  (yield* fs.exists(managedDirectory)) || (yield* isSymlink(managedDirectory));
+                yield* SubscriptionRef.update(state, (current) =>
+                  startupReconcileSuperseded || isRunning(current)
+                    ? current
+                    : { ...current, canRemove: exists, installedVersion: null },
+                );
+                return "done" as const;
+              }
+              const inspection = yield* Effect.gen(function* () {
+                yield* ensureRealManagedRoot("activate");
+                const active = yield* readRecord(activePath, ActiveRelease);
+                const installed = yield* completedRelease(active.releaseId);
+                if (installed.managedVersionDirectory !== null) {
+                  yield* lockReleaseDirectory(
+                    installed.managedVersionDirectory,
+                    installed.executablePath,
+                    false,
+                  );
+                }
+                return { _tag: "ok" as const, version: installed.version };
+              }).pipe(
+                Effect.catch((cause) =>
+                  Effect.succeed({
+                    _tag: "error" as const,
+                    error: isInstallationError(cause)
+                      ? cause
+                      : installationError(
+                          "activate",
+                          "The managed Antigravity runtime is incomplete. Remove it and reinstall.",
+                          cause,
+                        ),
+                  }),
+                ),
+              );
+              yield* pruneInactiveReleasesBody.pipe(
+                Effect.ignore,
+                Effect.withSpan("AntigravityInstallation.pruneInactiveReleases"),
+              );
+              if (inspection._tag === "error") return yield* inspection.error;
+              yield* SubscriptionRef.update(state, (current) =>
+                startupReconcileSuperseded || isRunning(current)
+                  ? current
+                  : { ...current, installedVersion: inspection.version },
+              );
+              return "done" as const;
+            }),
+            { wait: false },
+          );
+        }),
+      )
+      .pipe(
+        Effect.catch((cause) => {
+          if (isLockContentionError(cause)) return Effect.succeed("contended" as const);
+          return SubscriptionRef.update(state, (current) =>
+            startupReconcileSuperseded || isRunning(current)
+              ? current
+              : ({
+                  ...current,
+                  phase: "failed",
+                  message: isInstallationError(cause)
+                    ? cause.detail
+                    : "The managed Antigravity runtime is incomplete. Remove it and reinstall.",
+                } satisfies ProviderInstallState),
+          ).pipe(Effect.as("done" as const));
+        }),
+      );
+  });
 
-  // A startup install prunes when it activates; pruning now could delete the release it is verifying.
-  if (!isRunning(yield* SubscriptionRef.get(state))) yield* pruneInactiveReleases;
+  if ((yield* reconcileStartup()) === "contended") {
+    yield* Effect.forkIn(
+      Effect.gen(function* () {
+        for (const delay of STARTUP_RECONCILE_RETRY_DELAYS) {
+          yield* Effect.sleep(delay);
+          if ((yield* reconcileStartup()) === "done") return;
+        }
+      }).pipe(Effect.interruptible, Effect.ignoreCause),
+      serviceScope,
+    );
+  }
 
   return AntigravityInstallation.of({
     managedDirectory,

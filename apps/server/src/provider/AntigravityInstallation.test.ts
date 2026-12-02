@@ -21,6 +21,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { lock } from "proper-lockfile";
 
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -1666,5 +1667,94 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
           ).toBe(false);
         }
       }),
+  );
+
+  it.effect(
+    "does not block startup when the managed lock is contended and reconciles once it clears",
+    () =>
+      Effect.gen(function* () {
+        const { installation, fs, path, baseDir } = yield* makeHarness({
+          native: true,
+          previous: true,
+        });
+        const managedDir = installation.managedDirectory;
+        const staleReleaseDir = path.join(managedDir, "versions", "2".repeat(64));
+        yield* fs.makeDirectory(staleReleaseDir, { recursive: true });
+        yield* fs.writeFileString(path.join(staleReleaseDir, "stale.txt"), "old");
+
+        const releaseLock = yield* Effect.promise(() =>
+          lock(managedDir, { realpath: false, stale: 30_000, update: 10_000, retries: 0 }),
+        );
+        let locked = true;
+        const unlock = () =>
+          Effect.promise(() =>
+            locked
+              ? ((locked = false), releaseLock().catch(() => undefined))
+              : Promise.resolve(undefined),
+          );
+
+        yield* Effect.gen(function* () {
+          const contended = yield* makeHarness({ baseDir, native: true });
+          expect(yield* fs.exists(`${managedDir}.lock`)).toBe(true);
+          expect(yield* contended.installation.state).toMatchObject({
+            phase: "idle",
+            installedVersion: null,
+            canRemove: true,
+          });
+          expect(yield* fs.exists(staleReleaseDir)).toBe(true);
+
+          const reconciled = yield* contended.installation.changes.pipe(
+            Stream.filter((value) => value.installedVersion === previousVersion),
+            Stream.runHead,
+            Effect.forkScoped,
+          );
+          yield* unlock();
+          yield* TestClock.adjust("250 millis");
+          const updated = yield* Fiber.join(reconciled);
+          expect(Option.isSome(updated)).toBe(true);
+          expect(yield* contended.installation.state).toMatchObject({
+            phase: "idle",
+            installedVersion: previousVersion,
+            canRemove: true,
+          });
+          expect(yield* fs.exists(staleReleaseDir)).toBe(false);
+        }).pipe(Effect.ensuring(unlock()));
+      }),
+  );
+
+  it.effect("cancels background startup reconciliation when the service scope closes", () =>
+    Effect.gen(function* () {
+      const { installation, baseDir } = yield* makeHarness({
+        native: true,
+        previous: true,
+      });
+      const managedDir = installation.managedDirectory;
+      const releaseLock = yield* Effect.promise(() =>
+        lock(managedDir, { realpath: false, stale: 30_000, update: 10_000, retries: 0 }),
+      );
+      let locked = true;
+      const unlock = () =>
+        Effect.promise(() =>
+          locked
+            ? ((locked = false), releaseLock().catch(() => undefined))
+            : Promise.resolve(undefined),
+        );
+
+      yield* Effect.gen(function* () {
+        const serviceScope = yield* Scope.make();
+        const contended = yield* makeHarness({ baseDir, native: true }).pipe(
+          Scope.provide(serviceScope),
+        );
+        expect(yield* contended.installation.state).toMatchObject({
+          phase: "idle",
+          installedVersion: null,
+          canRemove: true,
+        });
+        yield* Scope.close(serviceScope, Exit.void);
+        yield* unlock();
+        yield* TestClock.adjust("2 seconds");
+        expect((yield* contended.installation.state).installedVersion).toBeNull();
+      }).pipe(Effect.ensuring(unlock()));
+    }),
   );
 });
