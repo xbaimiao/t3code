@@ -18,7 +18,7 @@ permissions:
 jobs:
   bundle:
     name: Build desktop bundle and WSL runtime
-    if: >-
+    if: &successful_main_ci >-
       github.repository == 'xbaimiao/t3code' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.event == 'push' &&
@@ -109,11 +109,42 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  # 与 WSL 构建并行，直接使用 Windows SDK，避免打包时再下载交叉编译工具链。
+  monitor:
+    name: Build Windows x64 resource monitor
+    if: *successful_main_ci
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            native/resource-monitor
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      # 从仓库根目录构建，保留 .cargo/config.toml 中的 MSVC 静态运行库设置。
+      - run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-monitor-x64
+          path: native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
+          if-no-files-found: error
+          retention-days: 1
+
   # 复用桌面打包和 Windows 原生验证，不传入签名凭据或生产环境配置。
   windows:
-    needs: bundle
+    needs: [bundle, monitor]
     uses: ./.github/workflows/release-desktop.yml
     with:
+      native_windows_monitor: true
       version: ${{ needs.bundle.outputs.version }}
       ref: ${{ github.event.workflow_run.head_sha }}
       release_channel: preview

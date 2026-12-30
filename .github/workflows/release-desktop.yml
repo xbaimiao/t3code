@@ -57,6 +57,11 @@ on:
       resource_key:
         required: true
         type: string
+      # 仅 Windows x64 草稿可启用同次工作流的原生构建，默认沿用原有缓存和编译流程。
+      native_windows_monitor:
+        required: false
+        default: false
+        type: boolean
       # Whether the job also builds the self-contained CLI archive for its own
       # platform/arch, on this runner, and smoke-tests it here. Every archive
       # is built on hardware of its own architecture.
@@ -201,7 +206,16 @@ jobs:
             echo "$?" > "$RUNNER_TEMP/apt-status"
           ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
+      - name: Download native Windows x64 resource monitor
+        id: native_monitor
+        if: inputs.native_windows_monitor && inputs.platform == 'win' && inputs.arch == 'x64' && inputs.release_channel == 'preview'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-monitor-x64
+          path: native/resource-monitor/target/x86_64-pc-windows-msvc/release
+
       - name: Cache resource monitor
+        if: steps.native_monitor.outcome != 'success'
         id: resource_monitor_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -219,14 +233,16 @@ jobs:
           key: linux-capture-helpers-${{ inputs.rust_target }}-${{ hashFiles('native/kde-snap-shot/Cargo.lock', 'native/kde-snap-shot/Cargo.toml', 'native/kde-snap-shot/src/**', 'native/hyprland-snap-shot/Cargo.lock', 'native/hyprland-snap-shot/Cargo.toml', 'native/hyprland-snap-shot/src/**', 'native/hyprland-snap-shot/protocols/**') }}
 
       - name: Setup Rust
-        if: steps.resource_monitor_cache.outputs.cache-hit != 'true' || (inputs.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true')
+        if: >-
+          (steps.native_monitor.outcome != 'success' && steps.resource_monitor_cache.outputs.cache-hit != 'true') ||
+          (inputs.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true')
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
           targets: ${{ inputs.rust_target }}
 
       - name: Install cargo-xwin
-        if: inputs.platform == 'win' && steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        if: inputs.platform == 'win' && steps.native_monitor.outcome != 'success' && steps.resource_monitor_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-xwin@0.23.1
@@ -236,7 +252,7 @@ jobs:
       # Ends at "Wait for background setup".
       - name: Build resource monitor
         id: build_resource_monitor
-        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        if: steps.native_monitor.outcome != 'success' && steps.resource_monitor_cache.outputs.cache-hit != 'true'
         background: true
         shell: bash
         run: cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ inputs.rust_target }}"
@@ -1055,7 +1071,7 @@ jobs:
           }
           Write-Host "$($files.Count) files are signed by $publisher and timestamped."
 
-      # cargo-xwin links this binary on Linux, and nothing else runs it before users do.
+      # Exercise the packaged executable regardless of which host built it.
       # Node rather than pwsh: PowerShell on Windows ARM crashes intermittently
       # (https://github.com/dotnet/runtime/issues/131636), which is why this
       # target stopped building on Windows.
