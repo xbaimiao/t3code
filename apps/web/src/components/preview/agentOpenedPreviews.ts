@@ -12,6 +12,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import { isElectron } from "../../env";
 import { getClientSettings } from "../../hooks/useSettings";
 import {
   browserMiniPlayerSource,
@@ -40,8 +41,9 @@ import { readEnvironmentSupportsServerBrowser } from "../../state/entities";
 import { environmentSummaries } from "../../state/presentation";
 import { environmentServerConfigsAtom } from "../../state/server";
 
-// A local override must not change the server's visibility flag for other clients.
+// The switch belongs to the desktop client. Keep web and server visibility unchanged.
 const forceBackgroundPreview = (session: PreviewSessionSnapshot) =>
+  isElectron &&
   session.runtime === "server" &&
   session.reveal === false &&
   session.automationOwner !== undefined &&

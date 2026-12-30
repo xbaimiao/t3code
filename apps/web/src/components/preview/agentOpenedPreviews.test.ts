@@ -35,6 +35,8 @@ import {
   startEnvironmentDeviceWatches,
 } from "./agentOpenedPreviews";
 
+const env = vi.hoisted(() => ({ isElectron: false }));
+vi.mock("../../env", () => env);
 vi.mock("../../state/entities", () => ({
   readEnvironmentSupportsServerBrowser: () => true,
 }));
@@ -361,9 +363,16 @@ describe("startAgentOpenedPreviews", () => {
     reveal: true,
     ...overrides,
   });
-  const following = () => {
+  const following = (desktop = false) => {
     setup();
-    return { [Symbol.dispose]: startAgentOpenedPreviews() };
+    env.isElectron = desktop;
+    const stop = startAgentOpenedPreviews();
+    return {
+      [Symbol.dispose]() {
+        stop();
+        env.isElectron = false;
+      },
+    };
   };
   const navigated = (revision: number, snapshot: PreviewSessionSnapshot) =>
     applyPreviewServerEvent(ref, {
@@ -385,13 +394,17 @@ describe("startAgentOpenedPreviews", () => {
       .byThreadKey[threadKeyToRead]?.surfaces.filter((surface) => surface.kind === "preview")
       .map((surface) => surface.id);
 
-  it.each([true, false])("shows background agent tabs only with the override (%s)", (force) => {
-    using _following = following();
+  it.each([
+    { desktop: true, force: true, show: true },
+    { desktop: true, force: false, show: false },
+    { desktop: false, force: true, show: false },
+  ])("background agent tabs (desktop=$desktop, force=$force)", ({ desktop, force, show }) => {
+    using _following = following(desktop);
     const original = getClientSettings();
     try {
       __setClientSettingsForTests({
         ...original,
-        browserAutoShowFloatingPreview: !force,
+        browserAutoShowFloatingPreview: !show,
         "force-agent-browser-preview": force,
       });
       reconcilePreviewServerSessions(ref, { sessions: [], serverEpoch, revision: 1 });
@@ -405,9 +418,9 @@ describe("startAgentOpenedPreviews", () => {
         serverEpoch,
         revision: 2,
       });
-      expect(floatingTabId()).toBe(force ? tab.tabId : null);
-      expect(browserTabs() ?? []).toEqual(force ? ["browser:tab_a"] : []);
-      expect(panelBrowserTabId(readThreadPreviewState(ref), null)).toBe(force ? tab.tabId : null);
+      expect(floatingTabId()).toBe(show ? tab.tabId : null);
+      expect(browserTabs() ?? []).toEqual(show ? ["browser:tab_a"] : []);
+      expect(panelBrowserTabId(readThreadPreviewState(ref), null)).toBe(show ? tab.tabId : null);
       expect(readThreadPreviewState(ref).sessions[tab.tabId]?.reveal).toBe(false);
 
       usePreviewMiniPlayerStore.getState().close(ref);
@@ -421,7 +434,7 @@ describe("startAgentOpenedPreviews", () => {
   });
 
   it("restores background agent tabs to the panel without floating old or unowned tabs", () => {
-    using _following = following();
+    using _following = following(true);
     const tab = serverTab({ reveal: false, automationOwner: "agent" });
     reconcilePreviewServerSessions(ref, { sessions: [tab], serverEpoch, revision: 1 });
     applyPreviewServerSnapshot(ref, serverTab({ tabId: "tab_other", reveal: false }));
