@@ -1504,6 +1504,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("agent opens browser device simulator pop into view hide")],
   },
   {
+    id: "force-agent-browser-preview",
+    title: msg("Always show the agent's browser"),
+    to: "/settings/browser",
+    desktopOnly: true,
+    searchTerms: ["preview_open", "open=false", "force-agent-browser-preview"],
+  },
+  {
     id: "automatic-pull",
     title: msg("Automatically pull"),
     to: "/settings/source-control",

@@ -40,6 +40,7 @@ import {
   DEFAULT_BROWSER_LINK_TARGET,
   DEFAULT_BROWSER_SEARCH_ENGINE,
   DEFAULT_BROWSER_VIEWPORT,
+  DEFAULT_FORCE_AGENT_BROWSER_PREVIEW,
   DEFAULT_SERVER_SETTINGS,
 } from "@t3tools/contracts/settings";
 import { usePrimaryManagedPolicy } from "~/state/managedPolicy";
@@ -1183,6 +1184,38 @@ function BrowserAutoShowFloatingPreviewSetting({ disabled }: { readonly disabled
   );
 }
 
+function ForceAgentBrowserPreviewSetting({ disabled }: { readonly disabled: boolean }) {
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
+  const enabled = useClientSettings((settings) => settings["force-agent-browser-preview"]);
+  const updateSettings = useUpdateScopedSettings();
+  const setEnabled = (value: boolean) => updateSettings({ "force-agent-browser-preview": value });
+
+  return (
+    <SettingsRow
+      {...searchableSetting("force-agent-browser-preview")}
+      devicePreference
+      description={gt`Show browser tabs on this device even when an agent requests a background tab. Turn off to honor the agent's request.`}
+      resetAction={
+        !disabled && enabled !== DEFAULT_FORCE_AGENT_BROWSER_PREVIEW ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset agent browser preview to default`}
+            onClick={() => setEnabled(DEFAULT_FORCE_AGENT_BROWSER_PREVIEW)}
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          disabled={disabled}
+          checked={enabled}
+          onCheckedChange={(checked) => setEnabled(Boolean(checked))}
+          aria-label={gt`Always show the agent's browser`}
+        />
+      }
+    />
+  );
+}
+
 function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -1706,6 +1739,7 @@ export function BrowserSettingsPanel() {
           <BrowserProfilesSetting disabled={desktopOnly} />
           <BrowserLinkTargetSetting disabled={desktopOnly} />
           <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
+          <ForceAgentBrowserPreviewSetting disabled={desktopOnly} />
         </SettingsUnavailableGroup>
         {/* Not desktop-only: web clients search from server-run browser tabs too. */}
         <BrowserSearchEngineSetting />

@@ -172,6 +172,22 @@ describe("resolveIdleCompaction", () => {
   });
 });
 
+describe("ClientSettings agent browser preview", () => {
+  it("enables previews for existing profiles and persists opting out independently", () => {
+    const existing = decodeClientSettings({ browserAutoShowFloatingPreview: false });
+    expect(existing["force-agent-browser-preview"]).toBe(true);
+    const saved = encodeClientSettings({
+      ...existing,
+      browserAutoShowFloatingPreview: true,
+      "force-agent-browser-preview": false,
+    });
+    expect(decodeClientSettings(saved)).toMatchObject({
+      browserAutoShowFloatingPreview: true,
+      "force-agent-browser-preview": false,
+    });
+  });
+});
+
 describe("ClientSettings quit confirmation", () => {
   it.each([
     [true, "hold"],

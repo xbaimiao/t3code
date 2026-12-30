@@ -126,6 +126,7 @@ export type BrowserDefaultSettings = Pick<
   | "browserSearchEngine"
   | "browserCustomSearchUrl"
   | "browserAutoShowFloatingPreview"
+  | "force-agent-browser-preview"
   | "pullRequestLinksOpenInApp"
 >;
 
@@ -173,6 +174,10 @@ export function getChangedBrowserSettingLabels(
     ...(settings.browserAutoShowFloatingPreview !==
     DEFAULT_UNIFIED_SETTINGS.browserAutoShowFloatingPreview
       ? [resolve(msg("Floating preview"))]
+      : []),
+    ...(settings["force-agent-browser-preview"] !==
+    DEFAULT_UNIFIED_SETTINGS["force-agent-browser-preview"]
+      ? [resolve(msg("Always show the agent's browser"))]
       : []),
     ...(settings.pullRequestLinksOpenInApp !== DEFAULT_UNIFIED_SETTINGS.pullRequestLinksOpenInApp
       ? [resolve(msg("Open pull requests in T3 Code"))]

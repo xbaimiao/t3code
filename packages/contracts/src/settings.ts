@@ -328,6 +328,7 @@ export type DefaultAppearancePreference = typeof DefaultAppearancePreference.Typ
 
 export const DEFAULT_BROWSER_VIEWPORT: PreviewViewportSetting = FILL_PREVIEW_VIEWPORT;
 export const DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW = true;
+export const DEFAULT_FORCE_AGENT_BROWSER_PREVIEW = true;
 export const BrowserLinkTarget = Schema.Literals(["system", "app"]);
 export type BrowserLinkTarget = typeof BrowserLinkTarget.Type;
 export const DEFAULT_BROWSER_LINK_TARGET: BrowserLinkTarget = "system";
@@ -524,6 +525,11 @@ export const ClientSettingsSchema = Schema.Struct({
 
   browserAutoShowFloatingPreview: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW)),
+  ),
+
+  // 本设备是否强制显示智能体浏览器。布尔值，无单位，默认 true。false 时遵循智能体的后台打开请求。
+  "force-agent-browser-preview": Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_FORCE_AGENT_BROWSER_PREVIEW)),
   ),
 
   browserProfiles: Schema.Array(BrowserProfile).pipe(

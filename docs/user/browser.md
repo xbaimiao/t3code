@@ -30,4 +30,5 @@ Agents can open tabs, navigate, click, type, inspect accessibility snapshots, an
 
 - Toggle **Settings → Browser → Agent browser access** (per environment or project override; takes effect when the next agent session starts). When it is off, T3 Code also stops turning on [Claude in Chrome](./providers-claude.md#claude-in-chrome) automatically. Your own Claude in Chrome settings, such as `--chrome`, still apply.
 - **Floating preview**: By default, agent-opened tabs float over chat, and closing the right panel floats its browser tab (**Settings → Browser → Auto-show floating preview**). Turn this off to open agent tabs in the right panel instead and to close the panel without a float.
+- **Always show the agent's browser**: On desktop, **Settings → Browser → Always show the agent's browser** is on by default. It shows an agent's browser even when the agent requests a background tab. Turn it off to honor background requests on this device. This setting does not affect device previews.
 - **Take control**: Click **Take control** before interacting with an agent's tab, and release control when you want the agent to resume.
