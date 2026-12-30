@@ -1,0 +1,199 @@
+name: Windows release draft
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+# 同一个 CI 重跑时串行处理，新的 main 提交仍然各自生成草稿。
+concurrency:
+  group: windows-release-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  bundle:
+    name: Build desktop bundle and WSL runtime
+    if: >-
+      github.repository == 'xbaimiao/t3code' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # workflow_run 的 github.sha 可能已前移，所有产物固定到通过 CI 的提交。
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      # 使用首次 CI 的日期和编号，跨天重试也沿用同一预览版本，不生成更新源。
+      - name: Resolve preview version
+        id: version
+        run: |
+          node <<'NODE' >> "$GITHUB_OUTPUT"
+          const { workflow_run: run } = require(process.env.GITHUB_EVENT_PATH);
+          const { prereleaseVersion } = require("./.github/scripts/release-version.cjs");
+          const { version } = prereleaseVersion({
+            channel: "preview",
+            desktopVersion: require("./apps/desktop/package.json").version,
+            date: run.created_at,
+            runNumber: run.run_number,
+            sha: run.head_sha,
+          });
+          console.log("version=" + version);
+          NODE
+
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - name: Build desktop bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          node scripts/update-release-package-versions.ts "$VERSION"
+          vp run build:desktop:bundle
+          # 打包任务会恢复 Vite 清单，避免上传其余隐藏文件。
+          client=apps/server/dist/client
+          if [[ -f "$client/.vite/manifest.json" ]]; then
+            cp "$client/.vite/manifest.json" "$client/vite-manifest.release.json"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: js-bundle
+          path: |
+            apps/server/dist
+            apps/desktop/dist-electron
+            !apps/server/dist/client/**/*.map
+            !apps/desktop/dist-electron/**/*.map
+          if-no-files-found: error
+          retention-days: 1
+
+      # WSL 使用当前提交生成的 Linux x64 CLI，安装包不依赖公开的上游版本。
+      - name: Build and smoke-test WSL runtime
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ! command -v patchelf; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y patchelf
+          fi
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+          mkdir -p "$RUNNER_TEMP/monitor/linux-x64"
+          cp native/resource-monitor/target/release/t3-resource-monitor "$RUNNER_TEMP/monitor/linux-x64/"
+          node scripts/apply-web-brand-assets.ts production apps/server/dist/client
+          node apps/server/scripts/cli.ts build-exe --verbose
+          node scripts/build-cli-archive.ts --platform linux --arch x64 --version "$VERSION" \
+            --resource-monitor-dir "$RUNNER_TEMP/monitor" --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/*.tar.gz --expect-version "$VERSION"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-linux-x64
+          path: release-cli/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # 复用桌面打包和 Windows 原生验证，不传入签名凭据或生产环境配置。
+  windows:
+    needs: bundle
+    uses: ./.github/workflows/release-desktop.yml
+    with:
+      version: ${{ needs.bundle.outputs.version }}
+      ref: ${{ github.event.workflow_run.head_sha }}
+      release_channel: preview
+      relay_client_tracing: false
+      clerk_publishable_key: ""
+      clerk_jwt_template: ""
+      clerk_cli_oauth_client_id: ""
+      relay_url: ""
+      label: Windows x64
+      runner: ubuntu-24.04
+      verify_runner: windows-2025
+      platform: win
+      target: nsis
+      arch: x64
+      rust_target: x86_64-pc-windows-msvc
+      resource_key: win32-x64
+
+  draft:
+    needs: [bundle, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # 写入任务只校验、上传当前工作流的 EXE，不检出源码或执行构建产物。
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-win-x64
+          path: installer
+
+      - name: Upload verified installer and checksum to draft
+        working-directory: installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.bundle.outputs.version }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]{8}\.[0-9]+$ ]]
+          exe="T3-Code-$VERSION-x64.exe"
+          [[ -s "$exe" && ! -L "$exe" ]]
+          tag="v$VERSION"
+          api="repos/$GITHUB_REPOSITORY/releases"
+          marker="<!-- windows-release $CI_URL -->"
+
+          # 按标签查询会漏掉草稿。只补齐同一次 CI 留下的草稿，绝不替换已有附件。
+          releases=$(gh api --paginate "$api?per_page=100" | jq -sc --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]')
+          if [[ "$releases" == "[]" ]]; then
+            release=$(gh api "$api" -f tag_name="$tag" -f target_commitish="$SHA" \
+              -f name="Windows x64 $tag" -F draft=true -F prerelease=true \
+              -f body="非官方 Windows x64 预览版本，安装包未签名。公开分发前请核对品牌和图标。
+
+          提交 $SHA · [CI]($CI_URL)
+          $marker")
+          else
+            release=$(jq -ce 'if length == 1 then .[0] else error("Duplicate releases") end' <<< "$releases")
+          fi
+          jq -e --arg sha "$SHA" --arg marker "$marker" \
+            '.draft and .target_commitish == $sha and (.body | contains($marker))' <<< "$release" >/dev/null
+          id=$(jq -r .id <<< "$release")
+
+          # 重跑的 NSIS 文件可能不同，补传校验文件时以草稿中已上传的 EXE 为准。
+          upload() {
+            set -e
+            local file=$1 digest state
+            state=$(gh api "$api/$id" | jq -er --arg file "$file" '
+              if .draft then ([.assets[] | select(.name == $file)] | if length == 0 then "missing" else .[0] | select(.state == "uploaded") | .digest end)
+              else error("Release already published") end')
+            if [[ "$state" == "missing" ]]; then
+              digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+              state=$(curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
+                --upload-file "$file" "https://uploads.github.com/$api/$id/assets?name=$file" | jq -er 'select(.state == "uploaded") | .digest')
+              [[ "$state" == "$digest" ]]
+            fi
+            [[ "$state" =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "${state#sha256:}"
+          }
+          digest=$(upload "$exe")
+          echo "$digest  $exe" > SHA256SUMS
+          checksum=$(upload SHA256SUMS)
+          [[ "$checksum" == "$(sha256sum SHA256SUMS | cut -d' ' -f1)" ]]
+          echo "[Windows x64 $tag]($(jq -r .html_url <<< "$release"))" >> "$GITHUB_STEP_SUMMARY"
