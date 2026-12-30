@@ -6,10 +6,19 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
+  t3CodeOrchestrationSections,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
 import { buildRuntimeInstructions } from "./runtimeInstructions.ts";
+
+it.each([true, false])("leaves Git checkout selection to the project (native %s)", (native) => {
+  const prompt = t3CodeOrchestrationSections(native).join("\n");
+  assert.include(prompt, "delegate_task");
+  assert.notInclude(prompt, "isolation:");
+  assert.notInclude(prompt, "workspaceStrategy");
+  assert.notInclude(prompt, "checkout in the shell");
+});
 
 describe("T3 device instructions", () => {
   it.each([

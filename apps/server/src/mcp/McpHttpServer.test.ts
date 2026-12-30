@@ -574,6 +574,19 @@ it.effect("decodes null optional arguments the way it decodes omitted ones", () 
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
 
+it.effect("rejects automatic worktree delegation without falling back to shared edits", () => {
+  const calls: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const task = "Inspect";
+    const error = yield* Effect.flip(callTool("delegate_task", { task, isolation: "worktree" }));
+    expect(error).toBeInstanceOf(McpSchema.InvalidParams);
+    expect(calls).toEqual([]);
+    yield* callTool("delegate_task", { task });
+    yield* callTool("delegate_task", { task, isolation: "shared" });
+    expect(calls).toHaveLength(2);
+  }).pipe(Effect.provide(layerRecordingTools(calls)));
+});
+
 it.effect("decodes a JSON-stringified delegate target as the same object", () => {
   const calls: Array<unknown> = [];
   return Effect.gen(function* () {

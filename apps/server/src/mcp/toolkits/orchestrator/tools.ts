@@ -99,8 +99,12 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
-  parameters: OrchestratorMcpDelegateTaskInput,
+    "Start one child agent with only `task`. No parent history. The child starts in the parent checkout. For isolation, use `git worktree` in the target repository and tell the child to work only in its absolute path. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+  // Reject stale checkout requests at the tool boundary, before local or remote dispatch.
+  parameters: Schema.Struct({
+    ...OrchestratorMcpDelegateTaskInput.fields,
+    isolation: Schema.optional(Schema.Literal("shared")),
+  }),
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
