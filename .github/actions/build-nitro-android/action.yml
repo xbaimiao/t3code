@@ -55,25 +55,28 @@ runs:
         {
           echo "GRADLE_USER_HOME=$cache/gradle"
           echo "CCACHE_DIR=$cache/ccache"
-          echo "CCACHE_MAXSIZE=5G"
+          echo "CCACHE_MAXSIZE=1G"
           echo "CCACHE_COMPILERCHECK=%compiler% -v"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
           echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
         } >> "$GITHUB_ENV"
 
-    - name: Mount Android build cache
-      uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+    - name: Cache Android build dependencies
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        key: ${{ github.repository }}-nitro-android-apk
-        path: ~/.cache/t3-nitro-android-apk
+        key: ${{ github.repository }}-nitro-android-apk-v1-${{ hashFiles('pnpm-lock.yaml', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}
+        # Exclude signing material, build workspaces and Gradle configuration.
+        path: |
+          ~/.cache/t3-nitro-android-apk/gradle/wrapper
+          ~/.cache/t3-nitro-android-apk/gradle/caches/modules-2
+          ~/.cache/t3-nitro-android-apk/ccache
 
     - name: Configure Gradle and ccache
       shell: bash
       run: |
         mkdir -p "$GRADLE_USER_HOME" "$CCACHE_DIR"
         printf 'org.gradle.caching=true\norg.gradle.daemon=false\n' > "$GRADLE_USER_HOME/gradle.properties"
-        sudo sed -i 's|http://|https://|g' /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
         sudo apt-get update -qq && sudo apt-get install -y -qq ccache ninja-build
         ccache --zero-stats
 

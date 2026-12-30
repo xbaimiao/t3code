@@ -4,7 +4,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('Dev client {0}
 # Builds the simulator and emulator development client for a commit's native
 # fingerprint and shares it through the native-client cache, the one
 # `vp run mobile:install` reads on every machine. Android builds with Gradle,
-# ccache, and pnpm state on a sticky disk; iOS builds on a macOS runner, so no
+# ccache and a dependency cache; iOS builds on a macOS runner, so no
 # machine needs Xcode or an EAS build for it. Both clients build here: apps/mobile
 # (expo) and apps/mobile-nitro (nitro), each under its own fingerprint.
 #
@@ -71,8 +71,8 @@ jobs:
   android:
     name: Android ${{ matrix.abi }}${{ matrix.app == 'nitro' && ' (Nitro)' || '' }}
     if: github.repository == 'pingdotgg/t3code' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'android')
-    runs-on: blacksmith-32vcpu-ubuntu-2404
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -142,7 +142,7 @@ jobs:
           {
             echo "GRADLE_USER_HOME=$cache/gradle"
             echo "CCACHE_DIR=$cache/ccache"
-            echo "CCACHE_MAXSIZE=5G"
+            echo "CCACHE_MAXSIZE=1G"
             # Gradle installs the NDK fresh each run, so key on the compiler's version, not its mtime.
             echo "CCACHE_COMPILERCHECK=%compiler% -v"
             # The checkout path is the same on every run, so ccache keys stay stable.
@@ -154,19 +154,22 @@ jobs:
 
       # Pull requests build cold: their code must not write Gradle or ccache state that
       # the runs holding the cache login restore.
-      - name: Mount build cache
+      - name: Cache Android build dependencies
         if: github.event_name != 'pull_request'
-        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ github.repository }}-android-dev-client-${{ matrix.app == 'nitro' && 'nitro-' || '' }}${{ matrix.abi }}
-          path: ~/.cache/t3-android-dev-client
+          key: ${{ github.repository }}-android-dev-client-${{ matrix.app == 'nitro' && 'nitro-' || '' }}${{ matrix.abi }}-v1-${{ hashFiles('pnpm-lock.yaml', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}
+          # Exclude signing material, build workspaces and Gradle configuration.
+          path: |
+            ~/.cache/t3-android-dev-client/gradle/wrapper
+            ~/.cache/t3-android-dev-client/gradle/caches/modules-2
+            ~/.cache/t3-android-dev-client/ccache
 
       - name: Configure Gradle and ccache
         run: |
           mkdir -p "$GRADLE_USER_HOME" "$CCACHE_DIR"
-          # No daemon: nothing should hold the sticky disk open when it is committed.
+          # Avoid keeping Gradle workers alive during cache upload.
           printf 'org.gradle.caching=true\norg.gradle.daemon=false\n' > "$GRADLE_USER_HOME/gradle.properties"
-          sudo sed -i 's|http://|https://|g' /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get update -qq && sudo apt-get install -y -qq ccache ninja-build
           ccache --zero-stats
 
@@ -243,8 +246,8 @@ jobs:
   ios:
     name: iOS simulator${{ matrix.app == 'nitro' && ' (Nitro)' || '' }}
     if: github.repository == 'pingdotgg/t3code' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'ios')
-    runs-on: blacksmith-12vcpu-macos-27
-    timeout-minutes: 60
+    runs-on: xcode-27
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -303,11 +306,11 @@ jobs:
           fi
 
       # Nitro UI's Swift packages need the Swift 6.4 tools in Xcode 27.
-      - name: Select Xcode 27.1
+      - name: Verify Xcode 27
         if: matrix.app == 'nitro'
         run: |
-          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
-          xcodebuild -version
+          # The xcode-27 image selects the installed patch version.
+          xcodebuild -version | tee -a "$GITHUB_STEP_SUMMARY" | grep -E '^Xcode 27([.]|$)'
 
       # prepare:native records this Bun as the one that bundles and runs the Nitro CLI.
       - name: Setup Bun

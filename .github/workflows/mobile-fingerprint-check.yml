@@ -75,7 +75,7 @@ jobs:
 
       # mobile-fingerprint-label.yml reads this from main with a write token
       # and syncs the label; when no native inputs changed, emit the empty
-      # result here so the 8-vCPU runner never boots.
+      # result here so the fingerprint runner never boots.
       - name: Record unchanged platforms
         if: steps.changes.outputs.relevant == 'false'
         run: |
@@ -95,7 +95,7 @@ jobs:
     name: Native fingerprint diff
     needs: detect
     if: needs.detect.outputs.relevant == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read

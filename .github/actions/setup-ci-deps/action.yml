@@ -103,10 +103,7 @@ runs:
 
     # Filtered installs prefer the current full store, which holds every package,
     # over an older store of their own.
-    # The pnpm store stays a cache tarball on the runner's own disk. A store on a
-    # Blacksmith sticky disk mounts in under a second, but pnpm then copies every
-    # package across filesystems instead of hard-linking it: install took 28-49s
-    # against 9s plus an 11s restore.
+    # Keep pnpm's store on the runner filesystem so packages can be hard-linked.
     # Windows skips the store: unpacking it takes longer than downloading the
     # packages (server install: 38s restored, 25s without).
     - name: Restore pnpm store
