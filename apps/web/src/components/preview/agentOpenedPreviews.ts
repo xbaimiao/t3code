@@ -40,6 +40,13 @@ import { readEnvironmentSupportsServerBrowser } from "../../state/entities";
 import { environmentSummaries } from "../../state/presentation";
 import { environmentServerConfigsAtom } from "../../state/server";
 
+// A local override must not change the server's visibility flag for other clients.
+const forceBackgroundPreview = (session: PreviewSessionSnapshot) =>
+  session.runtime === "server" &&
+  session.reveal === false &&
+  session.automationOwner !== undefined &&
+  getClientSettings()["force-agent-browser-preview"];
+
 /**
  * Shows browsers an agent or another client revealed for a thread: floating
  * over chat unless the open panel already has the tab, or focusing an existing
@@ -53,7 +60,7 @@ export function revealServerTabs(
   if (!readEnvironmentSupportsServerBrowser(threadRef.environmentId)) return;
   const hostRef = rightPanelHostRef(threadRef);
   for (const session of sessions) {
-    const force = session.revealRequest?.force === true;
+    const force = session.revealRequest?.force === true || forceBackgroundPreview(session);
     if (!options.autoShowFloatingPreview && !force) continue;
     if (hostRef !== threadRef) {
       // The host's panel cannot hold another thread's browser, so the tab floats over its chat.
@@ -79,9 +86,11 @@ export function revealServerTabs(
 export const isHiddenFromPanel = (
   session: PreviewSessionSnapshot,
   closingTabIds: ReadonlySet<string>,
-) => (session.runtime === "server" && session.reveal === false) || closingTabIds.has(session.tabId);
+) =>
+  closingTabIds.has(session.tabId) ||
+  (session.runtime === "server" && session.reveal === false && !forceBackgroundPreview(session));
 
-/** The tab the browser shortcut opens: never one an agent keeps in the background or one closing. */
+/** The browser shortcut follows this client's visibility preference and skips closing tabs. */
 export function panelBrowserTabId(
   state: ThreadPreviewState,
   panelTabId: string | null,
@@ -166,9 +175,12 @@ function freshlyRevealedServerTabs(
 ): ReadonlyArray<PreviewSessionSnapshot> {
   if (!previous.listLoaded || previous.sessions === next.sessions) return [];
   return Object.values(next.sessions).filter((session) => {
-    if (session.runtime !== "server" || session.reveal !== true) return false;
+    if (session.runtime !== "server" || next.closingTabIds.has(session.tabId)) return false;
     if (previous.suppressedTabIds.has(session.tabId)) return false;
     const before = previous.sessions[session.tabId];
+    // Background opens have no reveal request. Float once, so later page updates
+    // cannot bring back a window the user dismissed.
+    if (session.reveal !== true) return before === undefined && forceBackgroundPreview(session);
     const requested = session.revealRequest;
     return requested ? before?.revealRequest?.id !== requested.id : before === undefined;
   });

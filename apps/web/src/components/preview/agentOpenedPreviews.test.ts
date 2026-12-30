@@ -7,6 +7,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../../previewMiniPlayerStore";
 import {
   __testing as previewStateTesting,
@@ -383,6 +384,51 @@ describe("startAgentOpenedPreviews", () => {
       .getState()
       .byThreadKey[threadKeyToRead]?.surfaces.filter((surface) => surface.kind === "preview")
       .map((surface) => surface.id);
+
+  it.each([true, false])("shows background agent tabs only with the override (%s)", (force) => {
+    using _following = following();
+    const original = getClientSettings();
+    try {
+      __setClientSettingsForTests({
+        ...original,
+        browserAutoShowFloatingPreview: !force,
+        "force-agent-browser-preview": force,
+      });
+      reconcilePreviewServerSessions(ref, { sessions: [], serverEpoch, revision: 1 });
+      const tab = serverTab({ reveal: false, automationOwner: "agent" });
+      applyPreviewServerEvent(ref, {
+        type: "opened",
+        threadId: ref.threadId,
+        tabId: tab.tabId,
+        createdAt: tab.updatedAt,
+        snapshot: tab,
+        serverEpoch,
+        revision: 2,
+      });
+      expect(floatingTabId()).toBe(force ? tab.tabId : null);
+      expect(browserTabs() ?? []).toEqual(force ? ["browser:tab_a"] : []);
+      expect(panelBrowserTabId(readThreadPreviewState(ref), null)).toBe(force ? tab.tabId : null);
+      expect(readThreadPreviewState(ref).sessions[tab.tabId]?.reveal).toBe(false);
+
+      usePreviewMiniPlayerStore.getState().close(ref);
+      navigated(3, { ...tab, updatedAt: "2026-01-01T00:00:01.000Z" });
+      beginPreviewSessionClose(ref, tab.tabId);
+      cancelPreviewSessionClose(ref, tab, tab.tabId);
+      expect(floatingTabId()).toBeNull();
+    } finally {
+      __setClientSettingsForTests(original);
+    }
+  });
+
+  it("restores background agent tabs to the panel without floating old or unowned tabs", () => {
+    using _following = following();
+    const tab = serverTab({ reveal: false, automationOwner: "agent" });
+    reconcilePreviewServerSessions(ref, { sessions: [tab], serverEpoch, revision: 1 });
+    applyPreviewServerSnapshot(ref, serverTab({ tabId: "tab_other", reveal: false }));
+    expect(floatingTabId()).toBeNull();
+    expect(browserTabs()).toEqual(["browser:tab_a"]);
+    expect(panelBrowserTabId(readThreadPreviewState(ref), null)).toBe(tab.tabId);
+  });
 
   it("treats the first list as a baseline and floats tabs opened later", () => {
     using _following = following();
