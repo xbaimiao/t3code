@@ -2743,7 +2743,7 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("delegations stay in the peer project root unless worktree isolation is asked for", () =>
+it.effect("peer delegation uses the project root and rejects automatic worktrees", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2793,17 +2793,18 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
       expect(omitted.isError, JSON.stringify(omitted.content)).toBe(false);
       expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy).toEqual({ type: "root" });
 
-      const worktree = yield* a.call("delegate_task", {
-        task: "Edit in a separate worktree.",
-        target,
-        isolation: "worktree",
-        clientRequestId: "worktree",
-      });
-      expect(worktree.isError, JSON.stringify(worktree.content)).toBe(false);
-      expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy).toMatchObject({
-        type: "worktree",
-        startFromOrigin: true,
-      });
+      // Reset the launch record so a silent fallback to the peer root also fails this test.
+      yield* Ref.set(thread.launchedWith, null);
+      const error = yield* Effect.flip(
+        a.call("delegate_task", {
+          task: "Edit in a separate worktree.",
+          target,
+          isolation: "worktree",
+          clientRequestId: "worktree",
+        }),
+      );
+      expect(error).toBeInstanceOf(McpSchema.InvalidParams);
+      expect(yield* Ref.get(thread.launchedWith)).toBeNull();
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );
