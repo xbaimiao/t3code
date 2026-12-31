@@ -1415,6 +1415,91 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect(
+    "redacts custom speech endpoint apiKey and clears a kept secret when baseUrl changes",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const reference = {
+          provider: SecretProviderId.make("personal"),
+          reference: "op://Private/Voice/custom-key",
+        };
+        yield* decodeServerSettingsPatch({
+          secretProviders: {
+            personal: { kind: "one_password", label: "Personal", config: { account: "my" } },
+          },
+        }).pipe(Effect.flatMap(service.updateSettings));
+
+        const saved = yield* service.updateSettings({
+          speechCustomEndpoint: {
+            enabled: true,
+            baseUrl: "http://127.0.0.1:11435/v1",
+            model: "frozenlab/qwen3-asr:0.6b",
+            apiKey: "custom-speech-secret",
+          },
+        });
+        assert.equal(saved.speechCustomEndpoint.apiKey, "custom-speech-secret");
+        const disk = yield* fs.readFileString(config.settingsPath);
+        assert.notInclude(disk, "custom-speech-secret");
+        const client = ServerSettingsModule.redactServerSettingsForClient(saved, {
+          secretReferences: true,
+        });
+        assert.equal(client.speechCustomEndpoint.apiKey, SECRET_REDACTED);
+
+        // 未改 baseUrl 且省略 apiKey 时应保留已有密钥。
+        const keptSameUrl = yield* service.updateSettings({
+          speechCustomEndpoint: {
+            model: "frozenlab/qwen3-asr:1.7b",
+          },
+        });
+        assert.equal(keptSameUrl.speechCustomEndpoint.apiKey, "custom-speech-secret");
+
+        // 变更 baseUrl 且沿用旧密钥（回显脱敏占位符或省略 apiKey）时应清空密钥。
+        const movedRedacted = yield* service.updateSettings({
+          speechCustomEndpoint: {
+            baseUrl: "http://127.0.0.1:11436/v1",
+            apiKey: SECRET_REDACTED,
+          },
+        });
+        assert.equal(movedRedacted.speechCustomEndpoint.apiKey, "");
+
+        // 重新绑定密钥引用，校验兼容旧客户端脱敏并在 baseUrl 变更时清空引用。
+        const withRef = yield* service.updateSettings({
+          speechCustomEndpoint: {
+            baseUrl: "http://127.0.0.1:11435/v1",
+            apiKey: reference,
+          },
+        });
+        assert.deepEqual(withRef.speechCustomEndpoint.apiKey, reference);
+        const legacy = ServerSettingsModule.redactServerSettingsForClient(withRef, {
+          secretReferences: false,
+        });
+        assert.equal(legacy.speechCustomEndpoint.apiKey, SECRET_REDACTED);
+        const echoedRef = yield* service.updateSettings({
+          speechCustomEndpoint: legacy.speechCustomEndpoint,
+        });
+        assert.deepEqual(echoedRef.speechCustomEndpoint.apiKey, reference);
+        const movedRef = yield* service.updateSettings({
+          speechCustomEndpoint: {
+            baseUrl: "http://127.0.0.1:11437/v1",
+            apiKey: reference,
+          },
+        });
+        assert.equal(movedRef.speechCustomEndpoint.apiKey, "");
+
+        // 变更 baseUrl 同时提供新密钥时，新密钥应保留。
+        const movedWithNewKey = yield* service.updateSettings({
+          speechCustomEndpoint: {
+            baseUrl: "http://127.0.0.1:11438/v1",
+            apiKey: "brand-new-secret",
+          },
+        });
+        assert.equal(movedWithNewKey.speechCustomEndpoint.apiKey, "brand-new-secret");
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("knows every strictly decoded field that can hold a secret reference", () =>
     Effect.sync(() => {
       // Shipped clients decode these as strings. Each must be covered by the older-client case above.
@@ -1423,6 +1508,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "cloudSpeechCredentials.xai",
         "cloudSpeechCredentials.openrouter",
         "cloudSpeechCredentials.elevenlabs",
+        "speechCustomEndpoint.apiKey",
         "easDeviceHosts.[].accessToken",
         "simlockDeviceHosts.[].agentToken",
         "usageLimitSources.*.managementKey",

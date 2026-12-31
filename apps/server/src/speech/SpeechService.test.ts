@@ -9,11 +9,18 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Exit from "effect/Exit";
 import * as PlatformError from "effect/PlatformError";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SpeechCleanupTagger from "./cleanup/CleanupTagger.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
+import {
+  describeCustomSpeechEndpointFailure,
+  resolveCustomSpeechTranscriptionUrl,
+} from "./customEndpoint.ts";
 import type { loadNativeSpeechModel } from "./native.ts";
 import { SILERO_VAD } from "./silero.ts";
 
@@ -844,3 +851,234 @@ it.effect("recovers Auto stream finalization on a fresh CPU worker with retained
     expect(cpu.dispose).toHaveBeenCalledOnce();
   }).pipe(Effect.provide(layer));
 });
+
+it("normalizes custom OpenAI-compatible speech endpoint URLs without duplicating the path", () => {
+  expect(resolveCustomSpeechTranscriptionUrl("http://127.0.0.1:11435/v1")).toBe(
+    "http://127.0.0.1:11435/v1/audio/transcriptions",
+  );
+  expect(resolveCustomSpeechTranscriptionUrl("http://127.0.0.1:11435/v1/")).toBe(
+    "http://127.0.0.1:11435/v1/audio/transcriptions",
+  );
+  expect(
+    resolveCustomSpeechTranscriptionUrl("http://127.0.0.1:11435/v1/audio/transcriptions"),
+  ).toBe("http://127.0.0.1:11435/v1/audio/transcriptions");
+  expect(
+    resolveCustomSpeechTranscriptionUrl("http://127.0.0.1:11435/v1/audio/transcriptions///"),
+  ).toBe("http://127.0.0.1:11435/v1/audio/transcriptions");
+  expect(resolveCustomSpeechTranscriptionUrl("https://asr.example.test")).toBe(
+    "https://asr.example.test/audio/transcriptions",
+  );
+});
+
+it.effect(
+  "routes status, prepareModel, transcribe, and startStream through custom endpoint without touching native speech runtime",
+  () => {
+    const listGpuDevices = vi.fn(async () => [{ id: '["vulkan","gpu-1"]', name: "Test GPU" }]);
+    const native = {
+      backend: "Vulkan0",
+      supportsStreaming: true,
+      supportsLongForm: false,
+      supportsTranslation: true,
+      supportsVocabulary: false,
+      languages: ["en"] as string[],
+      begin: vi.fn<LoadedNativeModel["begin"]>(async () => {}),
+      feed: vi.fn<LoadedNativeModel["feed"]>(async () => ({
+        revision: 1,
+        text: { committed: "", tentative: "hello" },
+      })),
+      finish: vi.fn<LoadedNativeModel["finish"]>(async () => "hello"),
+      reset: vi.fn<LoadedNativeModel["reset"]>(async () => {}),
+      dispose: vi.fn<LoadedNativeModel["dispose"]>(async () => {}),
+      transcribe: vi.fn<LoadedNativeModel["transcribe"]>(async () => ({ text: "native" })),
+    };
+    const loadNative = vi.fn<typeof loadNativeSpeechModel>(async () => native);
+    const store = Layer.succeed(
+      SpeechModelStore.SpeechModelStore,
+      SpeechModelStore.SpeechModelStore.of({
+        isReady: () => Effect.succeed(false),
+        installedPath: () => Effect.undefined,
+        download: () => Effect.succeed("test.gguf"),
+        link: () => Effect.succeed([]),
+        linkedFrom: () => Effect.undefined,
+        remove: () => Effect.void,
+      }),
+    );
+    const cleanupTagger = Layer.succeed(
+      SpeechCleanupTagger.SpeechCleanupTagger,
+      SpeechCleanupTagger.SpeechCleanupTagger.of({
+        clean: () => Effect.undefined,
+        release: Effect.void,
+      }),
+    );
+    const nativeRuntime = Layer.succeed(SpeechService.NativeSpeechRuntime, {
+      loadNativeSpeechModel: loadNative,
+      listNativeSpeechGpuDevices: listGpuDevices,
+    });
+    const resolvedSecrets = new Map<string, string>([
+      ["op://Work/Speech/key", "resolved-vault-key"],
+    ]);
+    const resolver = Layer.succeed(
+      SecretResolver.SecretResolver,
+      SecretResolver.SecretResolver.of({
+        read: (references) =>
+          Effect.sync(() => references.map((ref) => resolvedSecrets.get(ref.reference))),
+        label: () => Effect.succeed("Work"),
+        invalidate: () => Effect.void,
+      }),
+    );
+    const requests: Array<{
+      url: string;
+      authorization: string | null;
+      model: string | null;
+      language: string | null;
+      fileName: string | null;
+      fileType: string | null;
+      wavHeader: string;
+    }> = [];
+    let nextResponse: () => Promise<Response> | Response = () =>
+      Response.json({ text: "Uh, open git hub and Robert." });
+    const upstream = vi.fn<typeof fetch>(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const headers = new Headers(init?.headers);
+      const form = init?.body as FormData;
+      const file = form.get("file") as File;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      requests.push({
+        url,
+        authorization: headers.get("authorization"),
+        model: form.get("model") as string | null,
+        language: form.get("language") as string | null,
+        fileName: file.name,
+        fileType: file.type,
+        wavHeader: new TextDecoder().decode(bytes.subarray(0, 4)),
+      });
+      return nextResponse();
+    });
+    const layer = SpeechService.layer.pipe(
+      Layer.provide(nativeRuntime),
+      Layer.provide(store),
+      Layer.provide(cleanupTagger),
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(resolver),
+      Layer.provideMerge(
+        ServerSettings.layerTest({
+          speechCustomEndpoint: {
+            enabled: true,
+            baseUrl: "http://127.0.0.1:11435/v1",
+            model: "frozenlab/qwen3-asr:0.6b",
+            apiKey: "",
+          },
+        }),
+      ),
+      Layer.provide(NodeServices.layer),
+    );
+    return Effect.gen(function* () {
+      const speech = yield* SpeechService.SpeechService;
+      const settings = yield* ServerSettings.ServerSettingsService;
+
+      // 1. status 不应触发 GPU 探测，且声明禁用流式、模型就绪。
+      const status = yield* speech.status;
+      expect(status).toMatchObject({
+        supported: true,
+        state: "ready",
+        modelId: "custom-endpoint",
+        model: "frozenlab/qwen3-asr:0.6b",
+        supportsStreaming: false,
+        supportsBufferedStreaming: false,
+        modelLoadState: "unloaded",
+        gpuDevices: [],
+      });
+      expect(listGpuDevices).not.toHaveBeenCalled();
+
+      // 2. prepareModel 应立即返回且不加载本地原生模型。
+      yield* speech.prepareModel;
+      expect(loadNative).not.toHaveBeenCalled();
+
+      // 3. startStream 应返回干净的自定义转写不支持流式错误，不加载本地原生模型。
+      const streamAttempt = yield* Effect.result(
+        speech.startStream(DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS).pipe(Effect.scoped),
+      );
+      expect(Result.isFailure(streamAttempt) && streamAttempt.failure).toMatchObject({
+        _tag: "SpeechOperationError",
+        operation: "custom transcription",
+      });
+      expect(loadNative).not.toHaveBeenCalled();
+
+      // 4. 无 API Key、language=auto 时：不带 Authorization 头与 language 字段，并应用别名与去口癖。
+      const autoText = yield* speech.transcribe(pcm(), {
+        ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        speechLanguage: "auto",
+        speechRemoveFillerWords: true,
+        speechCustomWords: [
+          { term: "GitHub", aliases: ["git hub"] },
+          { term: "Bob", aliases: ["Robert"] },
+        ],
+      });
+      expect(autoText).toBe("open GitHub and Bob.");
+      expect(requests[0]).toEqual({
+        url: "http://127.0.0.1:11435/v1/audio/transcriptions",
+        authorization: null,
+        model: "frozenlab/qwen3-asr:0.6b",
+        language: null,
+        fileName: "dictation.wav",
+        fileType: "audio/wav",
+        wavHeader: "RIFF",
+      });
+
+      // 5. 配置 API Key 且指定 language=zh 时：附带 Bearer 头与 language 字段，支持 PCM16。
+      yield* settings.updateSettings({
+        speechCustomEndpoint: {
+          baseUrl: "http://127.0.0.1:11435/v1/audio/transcriptions",
+          apiKey: "secret-token-123",
+        },
+      });
+      nextResponse = () => Response.json({ text: "你好世界" });
+      const zhText = yield* speech.transcribe(
+        new Uint8Array(new Int16Array([1024, -1024]).buffer),
+        {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage: "zh",
+          speechRemoveFillerWords: false,
+        },
+        "pcm16",
+      );
+      expect(zhText).toBe("你好世界");
+      expect(requests[1]).toMatchObject({
+        url: "http://127.0.0.1:11435/v1/audio/transcriptions",
+        authorization: "Bearer secret-token-123",
+        model: "frozenlab/qwen3-asr:0.6b",
+        language: "zh",
+        wavHeader: "RIFF",
+      });
+
+      // 6. 支持 SecretReference 密钥引用解析。
+      yield* settings.updateSettings({
+        speechCustomEndpoint: {
+          apiKey: {
+            provider: SecretProviderId.make("work"),
+            reference: "op://Work/Speech/key",
+          },
+        },
+      });
+      nextResponse = () => Response.json({ text: "ok" });
+      expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("ok");
+      expect(requests[2]?.authorization).toBe("Bearer resolved-vault-key");
+
+      // 7. 上游返回 401 时报错经过脱敏，绝不泄漏 API Key。
+      nextResponse = () => new Response("invalid api key resolved-vault-key", { status: 401 });
+      const rejected = yield* Effect.result(
+        speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS),
+      );
+      expect(Result.isFailure(rejected) && rejected.failure).toMatchObject({
+        _tag: "SpeechOperationError",
+        operation: "custom transcription",
+      });
+      if (Result.isFailure(rejected) && rejected.failure._tag === "SpeechOperationError") {
+        const detail = describeCustomSpeechEndpointFailure(rejected.failure.cause);
+        expect(detail).toContain("401");
+        expect(detail).not.toContain("resolved-vault-key");
+      }
+      expect(loadNative).not.toHaveBeenCalled();
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, upstream), Effect.provide(layer));
+  },
+);

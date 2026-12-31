@@ -1133,6 +1133,8 @@ const layerMakeRoutes = Layer.mergeAll(
           SpeechService.layer.pipe(
             Layer.provide(layerServerSettings),
             Layer.provide(SpeechCleanupTagger.layer),
+            // 显式注入 SecretResolver，支持自定义语音转写接口解析密钥引用。
+            Layer.provide(SecretResolver.layer),
           ),
           SpeechAligner.layer.pipe(Layer.provideMerge(LocalSpeechSynthesis.layer)),
           MathSpeech.layer,

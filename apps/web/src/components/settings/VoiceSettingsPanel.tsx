@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -17,9 +18,19 @@ import {
   updateEnvironmentSpeechModelUnloadTimeout,
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import { AuthFilesystemReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import {
+  AuthFilesystemReadScope,
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+} from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { VoiceShortcutMode } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  SpeechCustomEndpointUrl,
+  type ServerSettings,
+  type ServerSettingsPatch,
+  type VoiceShortcutMode,
+} from "@t3tools/contracts/settings";
 import {
   CLOUD_SPEECH_LABELS,
   CloudSpeechProvider,
@@ -33,6 +44,8 @@ import {
   type SpeechModelUnloadTimeout,
 } from "@t3tools/contracts/speech";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Atom from "effect/reactivity/Atom";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolveSpeechPostProcessingModelSelection } from "@t3tools/shared/serverSettings";
 import {
@@ -59,7 +72,7 @@ import {
   UnplugIcon,
   XIcon,
 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { msg, T, useGT, useLocale, useMessages, Var, plural, part, type Msg } from "gt-react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -83,7 +96,12 @@ import {
   useCleanupGrant,
   useRawAudioChoice,
 } from "../../speech/voiceConsent";
-import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import {
+  updateClientSettings,
+  useClientSettings,
+  useEnvironmentSettings,
+  useUpdateEnvironmentSettings,
+} from "../../hooks/useSettings";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import {
   getTextGenerationModelOptionsByInstance,
@@ -95,10 +113,11 @@ import {
   useEnvironments,
 } from "../../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
-import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import {
   useEnvironmentSpeechInput,
   APPLE_SPEECH_LABEL,
+  invalidateSpeechStatusProbe,
   useVoiceTranscriptionDestination,
 } from "../../speech/useEnvironmentSpeechInput";
 import { ComposerSpeechControls } from "../chat/ComposerSpeechButton";
@@ -108,8 +127,10 @@ import { TraitsPicker } from "../chat/TraitsPicker";
 import { VoiceInputSetup } from "../chat/VoiceInputSetup";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Label } from "../ui/label";
 import { Skeleton } from "../ui/skeleton";
 import { Input } from "../ui/input";
+import { SecretInput } from "./SecretInput";
 import {
   Select,
   SelectGroup,
@@ -152,6 +173,9 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 const OFF = "off";
 const UNSET = "unset";
 const DEVICE = "device";
+const CUSTOM_SPEECH_MODEL_ID = "custom-endpoint";
+const NULL_SERVER_SETTINGS_ATOM = Atom.make<ServerSettings | null>(null);
+const isValidSpeechCustomEndpointUrl = Schema.is(SpeechCustomEndpointUrl);
 const SHORTCUT_MODES: Record<VoiceShortcutMode, { label: string | Msg; hint: string }> = {
   auto: {
     label: msg({ context: "dictation shortcut mode" })`Auto`,
@@ -810,10 +834,255 @@ function useVoiceModels(prepared: PreparedConnection | null) {
     status,
     loading: prepared !== null && status === null && !loadFailed,
     run,
+    reload: () => {
+      if (prepared) void refresh(prepared, "foreground");
+    },
     controlsDisabled: busy || downloading || !canManage,
     canCancel: canManage && !busy,
     requestedDownload,
   };
+}
+
+/**
+ * 环境级自定义 OpenAI 兼容语音转写接口配置项。
+ * 允许填写兼容 `/audio/transcriptions` 的自建/本地服务地址、模型名与可选 API Key。
+ */
+function CustomSpeechEndpointRow({
+  prepared,
+  onSaved,
+}: {
+  prepared: PreparedConnection;
+  onSaved: () => void;
+}) {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const urlInputId = useId();
+  const modelInputId = useId();
+  const apiKeyInputId = useId();
+  const saved = useEnvironmentSettings(
+    prepared.environmentId,
+    (environmentSettings) => environmentSettings.speechCustomEndpoint,
+  );
+  const canManage = useEnvironmentScope(prepared.environmentId, AuthProvidersManageScope);
+  const updateEnvironmentSettings = useUpdateEnvironmentSettings(prepared.environmentId);
+
+  const savedSyncKey = JSON.stringify([
+    prepared.environmentId,
+    saved.enabled,
+    saved.baseUrl,
+    saved.model,
+    saved.apiKey,
+  ]);
+  const [lastSyncedKey, setLastSyncedKey] = useState(savedSyncKey);
+  const [enabled, setEnabled] = useState(saved.enabled);
+  const [baseUrl, setBaseUrl] = useState(saved.baseUrl);
+  const [model, setModel] = useState(saved.model);
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [clearApiKey, setClearApiKey] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  if (lastSyncedKey !== savedSyncKey) {
+    setLastSyncedKey(savedSyncKey);
+    setEnabled(saved.enabled);
+    setBaseUrl(saved.baseUrl);
+    setModel(saved.model);
+    setApiKeyDraft("");
+    setClearApiKey(false);
+    setSaving(false);
+    setValidationError(null);
+  }
+
+  const savedApiKeyConfigured =
+    typeof saved.apiKey === "string" ? saved.apiKey.length > 0 : Boolean(saved.apiKey);
+  const savedActive =
+    saved.enabled && saved.baseUrl.trim().length > 0 && saved.model.trim().length > 0;
+
+  const commitPatch = (
+    patch: NonNullable<ServerSettingsPatch["speechCustomEndpoint"]>,
+    successTitle: string,
+    revertOnFailure?: () => void,
+  ) => {
+    setSaving(true);
+    setValidationError(null);
+    updateEnvironmentSettings(
+      { speechCustomEndpoint: patch },
+      {
+        onSaved: () => {
+          setSaving(false);
+          setApiKeyDraft("");
+          setClearApiKey(false);
+          invalidateSpeechStatusProbe(prepared);
+          onSaved();
+          toastManager.add({
+            type: "success",
+            title: successTitle,
+          });
+        },
+        onFailed: () => {
+          setSaving(false);
+          revertOnFailure?.();
+        },
+      },
+    );
+  };
+
+  const handleToggle = (checked: boolean) => {
+    setValidationError(null);
+    if (checked) {
+      setEnabled(true);
+      return;
+    }
+    setEnabled(false);
+    if (saved.enabled) {
+      commitPatch({ enabled: false }, gt`Custom transcription endpoint disabled`, () =>
+        setEnabled(true),
+      );
+    }
+  };
+
+  const handleSave = () => {
+    const trimmedUrl = baseUrl.trim();
+    const trimmedModel = model.trim();
+    if (!trimmedUrl) {
+      setValidationError(gt`Enter an endpoint URL.`);
+      return;
+    }
+    if (!isValidSpeechCustomEndpointUrl(trimmedUrl)) {
+      setValidationError(
+        gt`Enter a valid http:// or https:// URL without credentials, query parameters, or fragments.`,
+      );
+      return;
+    }
+    if (!trimmedModel) {
+      setValidationError(gt`Enter a model name.`);
+      return;
+    }
+    const trimmedApiKey = apiKeyDraft.trim();
+    commitPatch(
+      {
+        enabled: true,
+        baseUrl: trimmedUrl,
+        model: trimmedModel,
+        ...(clearApiKey
+          ? { apiKey: "" }
+          : trimmedApiKey.length > 0
+            ? { apiKey: trimmedApiKey }
+            : {}),
+      },
+      gt`Custom transcription endpoint saved`,
+    );
+  };
+
+  return (
+    <SettingsRow
+      {...setting("speech-custom-endpoint")}
+      title={gt`Custom transcription endpoint`}
+      description={gt`Use your own OpenAI-compatible transcription API on this environment instead of downloading a local model.`}
+      control={
+        <Switch
+          aria-label={gt`Use custom OpenAI-compatible endpoint`}
+          checked={enabled}
+          disabled={!canManage || saving}
+          onCheckedChange={handleToggle}
+        />
+      }
+    >
+      {enabled ? (
+        <form
+          className="mt-3 space-y-3 pb-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            handleSave();
+          }}
+        >
+          <div className="grid gap-1.5">
+            <Label htmlFor={urlInputId}>{gt`Endpoint URL`}</Label>
+            <Input
+              id={urlInputId}
+              dir="ltr"
+              value={baseUrl}
+              maxLength={2048}
+              disabled={!canManage || saving}
+              placeholder="http://127.0.0.1:11435/v1/audio/transcriptions"
+              onChange={(event) => {
+                setBaseUrl(event.target.value);
+                setValidationError(null);
+              }}
+            />
+            <p className="text-xs text-muted-foreground">
+              {gt`Accepts a base URL (such as /v1) or a full /audio/transcriptions URL.`}
+            </p>
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={modelInputId}>{gt`Model name`}</Label>
+            <Input
+              id={modelInputId}
+              dir="ltr"
+              value={model}
+              maxLength={160}
+              disabled={!canManage || saving}
+              placeholder="frozenlab/qwen3-asr:0.6b"
+              onChange={(event) => {
+                setModel(event.target.value);
+                setValidationError(null);
+              }}
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={apiKeyInputId}>{gt`API key (optional)`}</Label>
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <SecretInput
+                  id={apiKeyInputId}
+                  value={apiKeyDraft}
+                  configured={savedApiKeyConfigured && !clearApiKey}
+                  disabled={!canManage || saving}
+                  maxLength={4096}
+                  placeholder={gt`Optional`}
+                  onChange={(event) => {
+                    setApiKeyDraft(event.target.value);
+                    setClearApiKey(false);
+                    setValidationError(null);
+                  }}
+                />
+              </div>
+              {savedApiKeyConfigured && !clearApiKey && apiKeyDraft === "" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!canManage || saving}
+                  onClick={() => setClearApiKey(true)}
+                >
+                  <T>Clear key</T>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+          {validationError ? (
+            <p role="alert" className="text-xs text-destructive">
+              {validationError}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" size="sm" disabled={!canManage || saving}>
+              {saving ? gt`Saving…` : gt`Save endpoint`}
+            </Button>
+            {savedActive ? (
+              <span className="text-xs text-muted-foreground">
+                {gt`Active: ${{ model: saved.model }}`}
+              </span>
+            ) : !canManage ? (
+              <span className="text-xs text-muted-foreground">
+                {gt`Requires provider management permission on this environment.`}
+              </span>
+            ) : null}
+          </div>
+        </form>
+      ) : null}
+    </SettingsRow>
+  );
 }
 
 type VoiceModels = ReturnType<typeof useVoiceModels>;
@@ -1463,6 +1732,19 @@ export function VoiceSettingsPanel() {
     ? null
     : (destination.prepared ?? localDefaultPrepared);
   const catalog = useVoiceModels(prepared);
+  const preparedServerSettings = useAtomValue(
+    prepared
+      ? serverEnvironment.settingsValueAtom(prepared.environmentId)
+      : NULL_SERVER_SETTINGS_ATOM,
+  );
+  const customEndpointConfig =
+    preparedServerSettings?.speechCustomEndpoint ?? DEFAULT_SERVER_SETTINGS.speechCustomEndpoint;
+  const customEndpointActive =
+    prepared !== null &&
+    ((customEndpointConfig.enabled &&
+      customEndpointConfig.baseUrl.trim().length > 0 &&
+      customEndpointConfig.model.trim().length > 0) ||
+      (catalog.status?.supported === true && catalog.status.modelId === CUSTOM_SPEECH_MODEL_ID));
 
   const microphoneRefreshId = useRef(0);
   const refreshMicrophones = useStableCallback(async () => {
@@ -1566,14 +1848,33 @@ export function VoiceSettingsPanel() {
           prepared && (catalog.loading || model?.supportsTranslation)
             ? undefined
             : "voice-transcription-destination",
-        "speech-models": prepared ? undefined : "voice-transcription-destination",
-        "speech-hardware": prepared && model ? undefined : "voice-transcription-destination",
-        "speech-streaming": prepared && model ? undefined : "voice-transcription-destination",
+        "speech-models": !prepared
+          ? "voice-transcription-destination"
+          : customEndpointActive
+            ? "speech-custom-endpoint"
+            : undefined,
+        "speech-hardware": !prepared
+          ? "voice-transcription-destination"
+          : customEndpointActive
+            ? "speech-custom-endpoint"
+            : model
+              ? undefined
+              : "voice-transcription-destination",
+        "speech-streaming": !prepared
+          ? "voice-transcription-destination"
+          : customEndpointActive
+            ? "speech-custom-endpoint"
+            : model
+              ? undefined
+              : "voice-transcription-destination",
         "transcription-test": !prepared
           ? "voice-transcription-destination"
-          : !model || model.state === "missing-model"
-            ? "speech-models"
-            : undefined,
+          : customEndpointActive
+            ? "speech-custom-endpoint"
+            : !model || model.state === "missing-model"
+              ? "speech-models"
+              : undefined,
+        "speech-custom-endpoint": prepared ? undefined : "voice-transcription-destination",
         "speech-post-processing-model":
           cleanupEnabled && settingsScope ? undefined : "speech-post-processing",
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
@@ -1776,7 +2077,8 @@ export function VoiceSettingsPanel() {
             }
           />
         )}
-        {prepared ? (
+        {prepared ? <CustomSpeechEndpointRow prepared={prepared} onSaved={catalog.reload} /> : null}
+        {prepared && !customEndpointActive ? (
           <SpeechModelSummaryRow
             prepared={prepared}
             language={settings.speechLanguage}
@@ -1997,9 +2299,11 @@ export function VoiceSettingsPanel() {
                 />
               }
             />
-            {prepared ? <SpeechEngineRows prepared={prepared} catalog={catalog} /> : null}
+            {prepared && !customEndpointActive ? (
+              <SpeechEngineRows prepared={prepared} catalog={catalog} />
+            ) : null}
           </AdvancedGroup>
-          {prepared && modelStatus ? (
+          {prepared && modelStatus && !customEndpointActive ? (
             <AdvancedGroup title={gt`Models`}>
               <SpeechModelBrowser
                 key={prepared.environmentId}

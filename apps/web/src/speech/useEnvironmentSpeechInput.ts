@@ -87,6 +87,12 @@ const INITIAL_SETUP = {
 
 // Every mounted editor shares one status probe per destination; starting a recording refreshes it.
 const statusProbes = new WeakMap<PreparedConnection, Promise<EnvironmentSpeechStatus>>();
+
+/** 清除指定环境的语音状态探测缓存，供保存自定义转写接口后立即刷新状态。 */
+export function invalidateSpeechStatusProbe(prepared: PreparedConnection): void {
+  statusProbes.delete(prepared);
+}
+
 function probeSpeechStatus(prepared: PreparedConnection, refresh = false) {
   const cached = refresh ? undefined : statusProbes.get(prepared);
   if (cached) return cached;

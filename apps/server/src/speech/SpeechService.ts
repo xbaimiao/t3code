@@ -8,9 +8,14 @@ import {
   type SpeechModelUnloadTimeout,
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts/speech";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { makeVoiceDecoder } from "@t3tools/shared/m4a";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { speechPcm16ToFloat32 } from "@t3tools/shared/speech";
+import {
+  cloudSpeechLanguages,
+  encodeSpeechWav,
+  speechPcm16ToFloat32,
+} from "@t3tools/shared/speech";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -25,8 +30,15 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  CUSTOM_SPEECH_MODEL_ID,
+  CustomSpeechEndpointError,
+  isCustomSpeechEndpointActive,
+  transcribeWithCustomEndpoint,
+} from "./customEndpoint.ts";
 import {
   makeSpeechTextCorrector,
   normalizeSpeechCustomWords,
@@ -237,6 +249,8 @@ const make = Effect.gen(function* () {
   const cleanupTagger = yield* SpeechCleanupTagger.SpeechCleanupTagger;
   const nativeRuntime = yield* NativeSpeechRuntime;
   const decodeVoice = yield* makeVoiceDecoder;
+  const httpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
+  const secretResolver = yield* Effect.serviceOption(SecretResolver.SecretResolver);
   const scope = yield* Effect.scope;
   const clock = yield* Clock.Clock;
   const now = () => clock.currentTimeMillisUnsafe();
@@ -341,6 +355,20 @@ const make = Effect.gen(function* () {
           ),
     ),
     Stream.runDrain,
+    Effect.forkScoped,
+  );
+
+  // 当环境启用自定义转写接口时，自动卸载之前加载的本地原生模型，释放显存与内存。
+  const settingsChanges = yield* serverSettings.subscribeChanges;
+  yield* settingsChanges.pipe(
+    Stream.runForEach((next) =>
+      isCustomSpeechEndpointActive(next.speechCustomEndpoint) && model && !activeOperation
+        ? Effect.promise(() => unloadModel().catch(() => undefined)).pipe(
+            Effect.andThen(cleanupTagger.release),
+            Effect.uninterruptible,
+          )
+        : Effect.void,
+    ),
     Effect.forkScoped,
   );
 
@@ -555,6 +583,29 @@ const make = Effect.gen(function* () {
   const currentStatus = Effect.fn("SpeechService.currentStatus")(function* (
     settings: SettingsSnapshot,
   ): Effect.fn.Return<EnvironmentSpeechStatus> {
+    // 启用自定义转写接口时直接返回就绪状态，不触发原生 GPU 探测或本地模型检查。
+    if (isCustomSpeechEndpointActive(settings.speechCustomEndpoint)) {
+      return {
+        supported: true,
+        state: activeTranscriptions > 0 ? "transcribing" : "ready",
+        modelId: CUSTOM_SPEECH_MODEL_ID,
+        model: settings.speechCustomEndpoint.model.trim(),
+        size: 0,
+        supportsStreaming: false,
+        supportsBufferedStreaming: false,
+        supportsModelLinking: false,
+        supportsStreamPcm16: false,
+        supportsConcurrentPreparation: true,
+        supportsTranslation: false,
+        languages: cloudSpeechLanguages.languages,
+        supportsLanguageDetection: true,
+        acceleration: settings.speechAcceleration,
+        benchmarkTier: "accelerated",
+        modelUnloadTimeout: settings.speechModelUnloadTimeout,
+        modelLoadState: "unloaded",
+        gpuDevices: [],
+      };
+    }
     if (unsupportedReason) return { supported: false, reason: unsupportedReason };
     const definition = selectedModel(settings);
     const ready = yield* store.isReady(definition);
@@ -678,6 +729,16 @@ const make = Effect.gen(function* () {
     if (activeOperation) return yield* new SpeechBusyError({ operation: "model preparation" });
     const { signal } = lifetime;
     const settings = yield* readSettings("model preparation");
+    // 自定义转写接口无需预热本地模型；若之前加载了本地模型则立即卸载释放显存。
+    if (isCustomSpeechEndpointActive(settings.speechCustomEndpoint)) {
+      if (model) {
+        yield* attempt("model unload", unloadModel).pipe(
+          Effect.andThen(cleanupTagger.release),
+          Effect.ignore,
+        );
+      }
+      return;
+    }
     yield* requireSupported;
     const definition = selectedModel(settings);
     if (closing || downloading?.modelId === definition.id) return;
@@ -732,9 +793,86 @@ const make = Effect.gen(function* () {
     return yield* acquireSilenceModel("recording");
   });
 
+  /**
+   * 将输入音频（m4a / pcm16 / float32）解码并封装为 16 kHz 单声道 WAV 字节数组。
+   * 若音频为空返回 null，格式不合法时返回 SpeechInvalidAudioError。
+   */
+  const encodeAudioToWav = Effect.fn("SpeechService.encodeAudioToWav")(function* (
+    audioBytes: Uint8Array,
+    encoding: SpeechAudioEncoding | "m4a",
+  ) {
+    if (encoding === "m4a") {
+      // 将解码后的 PCM16 大小限制在与 1 GiB Float32 上传相同的时长上限内。
+      const samples = yield* decodeVoice(audioBytes, 512 * 1024 * 1024);
+      if (Option.isNone(samples)) {
+        return yield* new SpeechInvalidAudioError({
+          byteLength: audioBytes.byteLength,
+          message: "Invalid M4A audio.",
+        });
+      }
+      if (samples.value.byteLength === 0) return null;
+      if (samples.value.byteLength % Int16Array.BYTES_PER_ELEMENT !== 0) {
+        return yield* new SpeechInvalidAudioError({
+          byteLength: samples.value.byteLength,
+          message: "audio must be 16 kHz mono PCM16",
+        });
+      }
+      return encodeSpeechWav({ s16le: samples.value });
+    }
+    if (encoding === "pcm16") {
+      if (!isPcm16Length(audioBytes.byteLength)) {
+        return yield* new SpeechInvalidAudioError({
+          byteLength: audioBytes.byteLength,
+          message: "audio must be 16 kHz mono PCM16",
+        });
+      }
+      return encodeSpeechWav({ s16le: audioBytes });
+    }
+    const pcm = yield* Effect.try({
+      try: () => decodeSpeechPcm(audioBytes, "float32"),
+      catch: (cause) => speechError("transcription", cause),
+    });
+    if (pcm.length === 0) return null;
+    return encodeSpeechWav(pcm);
+  });
+
   const transcribe: SpeechService["Service"]["transcribe"] = Effect.fn("SpeechService.transcribe")(
     function* (audioBytes, options, encoding = "float32") {
       const settings = yield* readSettings("transcription");
+      // 启用自定义转写接口时，跳过本地原生推理引擎，直接封装 WAV 并转发至自定义端点。
+      if (isCustomSpeechEndpointActive(settings.speechCustomEndpoint)) {
+        return yield* exclusive(
+          "transcription",
+          Effect.gen(function* () {
+            if (Option.isNone(httpClient)) {
+              return yield* new SpeechOperationError({
+                operation: "custom transcription",
+                cause: new CustomSpeechEndpointError({ reason: "missing-http-client" }),
+              });
+            }
+            const wavBytes = yield* encodeAudioToWav(audioBytes, encoding);
+            if (wavBytes === null) return "";
+            activeTranscriptions += 1;
+            return yield* transcribeWithCustomEndpoint({
+              wavBytes,
+              config: settings.speechCustomEndpoint,
+              options,
+              http: httpClient.value,
+              resolver: secretResolver,
+            }).pipe(
+              Effect.mapError(
+                (cause) => new SpeechOperationError({ operation: "custom transcription", cause }),
+              ),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  activeTranscriptions -= 1;
+                }),
+              ),
+            );
+          }),
+          () => false,
+        );
+      }
       return yield* exclusive(
         "transcription",
         Effect.gen(function* () {
@@ -862,6 +1000,14 @@ const make = Effect.gen(function* () {
     wire: SpeechStreamWire,
   ) {
     const operation = "streaming transcription";
+    // 启用自定义转写接口时拒绝 WebSocket 流式请求，避免误触发本地原生模型加载。
+    const initialSettings = yield* readSettings("custom transcription");
+    if (isCustomSpeechEndpointActive(initialSettings.speechCustomEndpoint)) {
+      return yield* new SpeechOperationError({
+        operation: "custom transcription",
+        cause: new CustomSpeechEndpointError({ reason: "streaming-unsupported" }),
+      });
+    }
     yield* requireSupported;
     const released = Promise.withResolvers<void>();
     // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- Stream cancellation must abort native work independently of the caller fiber.
@@ -910,6 +1056,12 @@ const make = Effect.gen(function* () {
       }),
     );
     const settings = yield* readSettings(operation);
+    if (isCustomSpeechEndpointActive(settings.speechCustomEndpoint)) {
+      return yield* new SpeechOperationError({
+        operation: "custom transcription",
+        cause: new CustomSpeechEndpointError({ reason: "streaming-unsupported" }),
+      });
+    }
     const definition = selectedModel(settings);
     if (downloading?.modelId === definition.id) return yield* new SpeechBusyError({ operation });
     const language = effectiveSpeechLanguage(definition, options.speechLanguage);

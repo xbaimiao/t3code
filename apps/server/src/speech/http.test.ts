@@ -49,6 +49,7 @@ import * as ServerConfig from "../config.ts";
 import * as SpeechCleanupTagger from "./cleanup/CleanupTagger.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
+import { CustomSpeechEndpointError } from "./customEndpoint.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
@@ -740,5 +741,43 @@ effectIt.effect(
       expect(rawDecoded.message).toBe(
         "The environment failed to answer this request (internal_error).",
       );
+    }),
+);
+
+effectIt.effect(
+  "surfaces safe error detail for custom transcription failures on /api/voice/transcribe",
+  () =>
+    Effect.gen(function* () {
+      const { handler, dispose } = HttpRouter.toWebHandler(
+        makeVoiceRoutes({
+          auth: principal(AuthOrchestrationOperateScope),
+          speech: {
+            transcribe: () =>
+              Effect.fail(
+                new SpeechService.SpeechOperationError({
+                  operation: "custom transcription",
+                  cause: new CustomSpeechEndpointError({ reason: "rejected-key", status: 401 }),
+                }),
+              ),
+          },
+        }).pipe(Layer.provide(HttpServer.layerServices), Layer.provide(NodeServices.layer)),
+        { disableLogger: true },
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(dispose));
+      const context = yield* Layer.build(NodeServices.layer);
+      const response = yield* Effect.promise(() =>
+        handler(
+          new Request("http://localhost/api/voice/transcribe", {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: encodeSpeechPcmRequest(new Uint8Array(4), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS),
+          }),
+          context,
+        ),
+      );
+      expect(response.status).toBe(500);
+      const decoded = yield* decodeInternalError(yield* Effect.promise(() => response.json()));
+      expect(decoded.detail).toContain("HTTP 401");
+      expect(decoded.message).toBe(decoded.detail);
     }),
 );

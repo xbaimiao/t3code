@@ -1534,6 +1534,52 @@ export const CloudSpeechCredentials = Schema.Struct({
   elevenlabs: CloudSpeechCredential,
 });
 
+/**
+ * 自定义 OpenAI 兼容语音转写接口地址。
+ * 允许留空（未配置），或填写不含用户名/密码/查询参数/锚点的 http(s) 地址，最大长度 2048 字符。
+ */
+export const SpeechCustomEndpointUrl = TrimmedString.check(
+  Schema.isMaxLength(2048),
+  Schema.makeFilter((value) => {
+    if (value === "") return true;
+    try {
+      const url = new URL(value);
+      return (
+        (url.protocol === "http:" || url.protocol === "https:") &&
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        !url.hash
+      );
+    } catch {
+      return false;
+    }
+  }),
+);
+export type SpeechCustomEndpointUrl = typeof SpeechCustomEndpointUrl.Type;
+
+/**
+ * 自定义语音转写模型名称，自动去除首尾空白并限制最长 160 字符，允许为空字符串。
+ */
+export const SpeechCustomEndpointModel = TrimmedString.check(Schema.isMaxLength(160));
+export type SpeechCustomEndpointModel = typeof SpeechCustomEndpointModel.Type;
+
+/**
+ * 环境级自定义 OpenAI 兼容语音转写接口配置。
+ * 当 enabled 为 true 且同时填写了非空 baseUrl 与 model 时生效，优先于本地 GGUF 模型。
+ */
+export const SpeechCustomEndpointSettings = Schema.Struct({
+  /** 是否启用自定义 OpenAI 兼容语音转写接口。布尔值，默认 false。 */
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** 转写服务的基础地址或完整 /audio/transcriptions 路径。默认空字符串。 */
+  baseUrl: SpeechCustomEndpointUrl.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** 远端转写服务要求的模型标识；与 baseUrl 均非空且 enabled 为 true 时才生效。 */
+  model: SpeechCustomEndpointModel.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** 可选 Bearer 密钥或密钥引用，由服务端密钥存储托管并在下发给客户端时脱敏。默认空字符串。 */
+  apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed("")), secretSetting),
+});
+export type SpeechCustomEndpointSettings = typeof SpeechCustomEndpointSettings.Type;
+
 export const CodexMcpToolApproval = Schema.Struct({
   projectId: ProjectId,
   instanceId: ProviderInstanceId,
@@ -1595,6 +1641,12 @@ export const ServerSettings = Schema.Struct({
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
     Schema.withDecodingDefault(
       Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "" }),
+    ),
+  ),
+  /** 环境级自定义 OpenAI 兼容语音转写接口配置，默认关闭。 */
+  speechCustomEndpoint: SpeechCustomEndpointSettings.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed({ enabled: false, baseUrl: "", model: "", apiKey: "" }),
     ),
   ),
   speechModelId: Schema.String.pipe(
@@ -2412,6 +2464,15 @@ export const ServerSettingsPatch = Schema.Struct({
       elevenlabs: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
+  /** 环境级自定义 OpenAI 兼容语音转写接口的局部更新补丁。 */
+  speechCustomEndpoint: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      baseUrl: Schema.optionalKey(SpeechCustomEndpointUrl),
+      model: Schema.optionalKey(SpeechCustomEndpointModel),
+      apiKey: Schema.optionalKey(SettingsSecretValue),
+    }),
+  ),
   speechModelId: Schema.optionalKey(Schema.String),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
@@ -2619,6 +2680,7 @@ export function requiredScopesForServerSettingsPatch(
       key === "providerInstances" ||
       key === "usageLimitSources" ||
       key === "textGenerators" ||
+      key === "speechCustomEndpoint" ||
       key === "secretProviders" ||
       key === "autoUpdateProviders" ||
       // A server is a command T3 runs for every agent, like a provider binary.

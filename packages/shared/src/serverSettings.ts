@@ -449,6 +449,8 @@ export function applyServerSettingsPatch(
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
+    // 显式按字段合并自定义转写接口配置，避免 deepMerge 混淆字符串与 SecretReference 类型的 apiKey。
+    speechCustomEndpoint: speechCustomEndpointPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
@@ -714,6 +716,19 @@ export function applyServerSettingsPatch(
               ),
             ),
           ),
+        }
+      : {}),
+    ...(speechCustomEndpointPatch !== undefined
+      ? {
+          speechCustomEndpoint: {
+            enabled: speechCustomEndpointPatch.enabled ?? current.speechCustomEndpoint.enabled,
+            baseUrl: speechCustomEndpointPatch.baseUrl ?? current.speechCustomEndpoint.baseUrl,
+            model: speechCustomEndpointPatch.model ?? current.speechCustomEndpoint.model,
+            apiKey:
+              speechCustomEndpointPatch.apiKey !== undefined
+                ? speechCustomEndpointPatch.apiKey
+                : current.speechCustomEndpoint.apiKey,
+          },
         }
       : {}),
     ...(secretProvidersPatch !== undefined

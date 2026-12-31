@@ -699,6 +699,16 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "speech-custom-endpoint",
+    title: msg("Custom transcription endpoint"),
+    to: "/settings/voice",
+    searchTerms: [
+      msg(
+        "custom openai compatible endpoint url model api key stt speech voice transcription whisper ollama local server",
+      ),
+    ],
+  },
+  {
     id: "read-aloud",
     title: msg("Read aloud"),
     to: "/settings/voice",

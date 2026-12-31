@@ -106,6 +106,10 @@
       "locked": true
     },
     "speechAcceleration": { "value": "auto", "locked": true },
+    "speechCustomEndpoint": {
+      "value": { "enabled": false, "baseUrl": "", "model": "", "apiKey": "" },
+      "locked": true
+    },
     "speechModelId": { "value": "handy-computer/parakeet-unified-en-0.6b-gguf", "locked": true },
     "speechModelUnloadTimeout": { "value": "min_15", "locked": true },
     "speechPostProcessingModelSelection": { "value": null, "locked": true },

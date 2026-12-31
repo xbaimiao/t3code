@@ -38,6 +38,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
+import { describeCustomSpeechEndpointFailure } from "./customEndpoint.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
 import { rawAsset } from "../rawAsset.ts";
@@ -78,7 +79,9 @@ const mapSpeechError = <A, R>(effect: Effect.Effect<A, SpeechService.SpeechError
           error,
           error.operation === "model download"
             ? SpeechModelStore.describeSpeechModelDownloadFailure(error.cause)
-            : undefined,
+            : error.operation === "custom transcription"
+              ? describeCustomSpeechEndpointFailure(error.cause)
+              : undefined,
         ),
     }),
   );

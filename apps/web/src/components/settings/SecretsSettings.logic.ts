@@ -29,6 +29,7 @@ type SecretUseSettings = Pick<
   | "easDeviceHosts"
   | "simlockDeviceHosts"
   | "cloudSpeechCredentials"
+  | "speechCustomEndpoint"
 >;
 
 interface SecretProviderUse {
@@ -127,5 +128,15 @@ export function secretProviderUses(
           ]
         : [];
     }),
+    // 若自定义语音转写接口引用了该密钥提供方，在引用列表中展示。
+    ...(isSecretReference(settings.speechCustomEndpoint.apiKey) &&
+    settings.speechCustomEndpoint.apiKey.provider === providerId
+      ? [
+          {
+            id: "voice:custom-endpoint",
+            label: resolve(msg("Voice · Custom endpoint")),
+          },
+        ]
+      : []),
   ];
 }

@@ -11,7 +11,11 @@ import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
-import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
+import {
+  __setClientSettingsForTests,
+  getClientSettings,
+  useUpdateEnvironmentSettings,
+} from "../../hooks/useSettings";
 import { readBrowserClientSettings } from "../../clientPersistenceStorage";
 import { chooseRecordingMicrophone } from "../../speech/browserMicrophones";
 import {
@@ -27,6 +31,7 @@ import {
 } from "./SettingsScopeContext";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 
+vi.mock(import("../../hooks/useSettings"), { spy: true });
 vi.mock(import("../../speech/useEnvironmentSpeechInput"), { spy: true });
 vi.mock(import("../../state/session"), { spy: true });
 vi.mock(import("./SettingsScopeContext"), { spy: true });
@@ -716,4 +721,144 @@ it("keeps Refresh microphones live while a project is selected", async () => {
   const refresh = screen.getByRole("button", { name: "Refresh microphones" });
   await expect.element(refresh).toBeInTheDocument();
   expect(refresh.element().closest("[inert]")).toBeNull();
+});
+
+it("configures custom OpenAI-compatible transcription endpoint and hides local GGUF controls when active", async () => {
+  const target = new PrimaryConnectionTarget({
+    environmentId: EnvironmentId.make("voice-custom"),
+    label: "Local PC",
+    httpBaseUrl: window.location.origin,
+    wsBaseUrl: "ws://localhost",
+  });
+  const prepared: PreparedConnection = {
+    ...target,
+    target,
+    socketUrl: target.wsBaseUrl,
+    httpAuthorization: null,
+  };
+  let customActive = false;
+  let statusFetchCount = 0;
+  const localStatus = {
+    supported: true,
+    state: "missing-model",
+    modelId: "tiny",
+    model: "Tiny",
+    size: 100,
+    supportsStreaming: true,
+    supportsTranslation: false,
+    acceleration: "auto",
+    benchmarkTier: "cpu",
+    modelUnloadTimeout: "min_15",
+    gpuDevices: [],
+  } satisfies EnvironmentSpeechStatus;
+  const customStatus = {
+    supported: true,
+    state: "ready",
+    modelId: "custom-endpoint",
+    model: "frozenlab/qwen3-asr:0.6b",
+    size: 0,
+    supportsStreaming: false,
+    supportsBufferedStreaming: false,
+    supportsTranslation: false,
+    supportsLanguageDetection: true,
+    languages: ["en", "zh"],
+    acceleration: "auto",
+    benchmarkTier: "accelerated",
+    modelUnloadTimeout: "min_15",
+    modelLoadState: "unloaded",
+    gpuDevices: [],
+  } satisfies EnvironmentSpeechStatus;
+  const localModel: EnvironmentSpeechModel = {
+    id: "tiny",
+    name: "Tiny",
+    description: "",
+    size: 100,
+    languages: ["en"],
+    accuracy: 1,
+    speed: 1,
+    recommended: false,
+    supportsStreaming: true,
+    supportsTranslation: false,
+    supportsLanguageDetection: false,
+    active: false,
+    state: "downloadable",
+  };
+  const fetch = globalThis.fetch;
+  using _network = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input, window.location.href);
+    if (url.pathname === "/api/voice/status") {
+      statusFetchCount += 1;
+      return Promise.resolve(Response.json(customActive ? customStatus : localStatus));
+    }
+    if (url.pathname === "/api/voice/models") {
+      return Promise.resolve(Response.json({ models: [localModel] }));
+    }
+    return fetch(input, init);
+  });
+  const savedPatches: Array<unknown> = [];
+  using _scope = vi.mocked(useEnvironmentScope).mockReturnValue(true);
+  using _updateEnv = vi
+    .mocked(useUpdateEnvironmentSettings)
+    .mockImplementation(() => (patch, options) => {
+      savedPatches.push(patch);
+      customActive = true;
+      options?.onSaved?.();
+    });
+  await vi.mocked(useVoiceTranscriptionDestination).withImplementation(
+    () => ({ environmentId: target.environmentId, label: target.label, grantId: "test", prepared }),
+    async () => {
+      await using screen = await render(
+        <SettingsScopeProvider search={{}} onChange={() => {}}>
+          <VoiceSettingsPanel />
+        </SettingsScopeProvider>,
+      );
+
+      // 初始状态未开启自定义接口，本地模型摘要行应可见。
+      await expect.element(screen.getByText("Not downloaded", { exact: true })).toBeVisible();
+
+      const toggle = screen.getByRole("switch", {
+        name: "Use custom OpenAI-compatible endpoint",
+      });
+      await expect.element(toggle).toBeEnabled();
+      toggle.element().focus();
+      await userEvent.keyboard(" ");
+
+      const urlInput = screen.getByLabelText("Endpoint URL");
+      const modelInput = screen.getByLabelText("Model name");
+      const apiKeyInput = screen.getByLabelText("API key (optional)");
+      const saveButton = screen.getByRole("button", { name: "Save endpoint" });
+
+      // 空 URL 校验失败，不提交保存。
+      await userEvent.click(saveButton);
+      await expect.element(screen.getByText("Enter an endpoint URL.")).toBeVisible();
+      expect(savedPatches).toHaveLength(0);
+
+      // 填入有效本地 Ollama / OpenAI 兼容端点与模型名，不填 API Key 亦可保存。
+      await userEvent.fill(urlInput, "http://127.0.0.1:11435/v1/audio/transcriptions");
+      await userEvent.fill(modelInput, "frozenlab/qwen3-asr:0.6b");
+      await expect.element(apiKeyInput).toBeVisible();
+
+      const fetchCountBeforeSave = statusFetchCount;
+      await userEvent.click(saveButton);
+
+      expect(savedPatches).toEqual([
+        {
+          speechCustomEndpoint: {
+            enabled: true,
+            baseUrl: "http://127.0.0.1:11435/v1/audio/transcriptions",
+            model: "frozenlab/qwen3-asr:0.6b",
+          },
+        },
+      ]);
+      // 保存后刷新语音状态并隐藏本地 GGUF 模型摘要、硬件配置与模型浏览器。
+      await vi.waitFor(() => expect(statusFetchCount).toBeGreaterThan(fetchCountBeforeSave));
+      await expect
+        .element(screen.getByText("Not downloaded", { exact: true }))
+        .not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
+      expect(screen.getByRole("region", { name: "Transcription models" }).query()).toBeNull();
+      expect(screen.getByRole("switch", { name: "Streaming transcription" }).query()).toBeNull();
+    },
+  );
 });

@@ -8,6 +8,7 @@ import {
   ClaudeSettings,
   CloudSpeechCredentials,
   CodexSettings,
+  SpeechCustomEndpointSettings,
   TextGeneratorConfig,
   UsageLimitSourceConfig,
   secretSettingsFields,
@@ -46,6 +47,7 @@ const providerSecretFields = new Map([
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
+const speechCustomEndpointSecretFields = secretSettingsFields(SpeechCustomEndpointSettings);
 const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
@@ -251,6 +253,12 @@ function mapSecretFieldGroups(
       voiceSecretFields,
       (provider) => `voice-cloud-${provider}`,
     ) as ServerSettings["cloudSpeechCredentials"],
+    // 自定义语音转写接口的 apiKey 走独立密钥槽位，下发给客户端时脱敏并在移除密钥提供方时自动清理。
+    speechCustomEndpoint: mapFields(
+      settings.speechCustomEndpoint,
+      speechCustomEndpointSecretFields,
+      (field) => `voice-custom-endpoint-${field}`,
+    ) as ServerSettings["speechCustomEndpoint"],
     providerInstances,
     sourceControlHosts,
     usageLimitSources,
@@ -366,6 +374,13 @@ export function withoutRedirectedSecrets(
         rebound(generator, current.textGenerators[id as ProviderInstanceId], "apiKey", "baseUrl"),
       ]),
     ) as ServerSettings["textGenerators"],
+    // 当自定义转写接口的 baseUrl 变更时，清空沿用的旧 apiKey，防止密钥被发送到新地址。
+    speechCustomEndpoint: rebound(
+      next.speechCustomEndpoint,
+      current.speechCustomEndpoint,
+      "apiKey",
+      "baseUrl",
+    ),
     simlockDeviceHosts: next.simlockDeviceHosts.map((host) =>
       rebound(host, simlockHosts.get(host.id), "agentToken", "gatewayUrl"),
     ),
