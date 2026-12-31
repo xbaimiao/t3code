@@ -140,6 +140,7 @@ it.effect("reads a collected reference again once it is invalidated", () =>
     ];
     cache.set("cliproxy#key", "stale");
     cache.set("voice#key", "stale");
+    cache.set("custom-speech#key", "stale");
     cache.set("expo#token", "stale");
     cache.set("simlock#token", "stale");
     assert.deepEqual((yield* read()).bitbucket, {
@@ -157,6 +158,12 @@ it.effect("reads a collected reference again once it is invalidated", () =>
           openrouter: "",
           elevenlabs: "",
         },
+        speechCustomEndpoint: {
+          enabled: true,
+          baseUrl: "http://127.0.0.1:11435/v1",
+          model: "frozenlab/qwen3-asr:0.6b",
+          apiKey: source("custom-speech#key"),
+        },
         usageLimitSources,
         textGenerators: {},
         easDeviceHosts,
@@ -165,6 +172,7 @@ it.effect("reads a collected reference again once it is invalidated", () =>
     );
     assert.isFalse(cache.has("cliproxy#key"));
     assert.isFalse(cache.has("voice#key"));
+    assert.isFalse(cache.has("custom-speech#key"));
     assert.isFalse(cache.has("expo#token"));
     assert.isFalse(cache.has("simlock#token"));
     assert.deepEqual((yield* read()).bitbucket, {

@@ -10835,6 +10835,7 @@
   "d3b8e536205dde84": "Model for transcript cleanup, such as a cheaper or faster one. When disabled, use the text generation model configured for this environment.",
   "cb68cc443bde7c35": "Use a separate cleanup model",
   "75449ad90d0c0de2": "Could not load transcription models",
+  "550c27bbb9fbb3af": "Custom transcription endpoint enabled",
   "85629afc3a305bfd": "Custom transcription endpoint disabled",
   "debab39c8374818b": "Enter an endpoint URL.",
   "f01b5614bede4a3f": "Enter a valid http:// or https:// URL without credentials, query parameters, or fragments.",

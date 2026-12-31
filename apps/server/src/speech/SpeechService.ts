@@ -358,11 +358,13 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
-  // 当环境启用自定义转写接口时，自动卸载之前加载的本地原生模型，释放显存与内存。
+  // 当环境启用自定义转写接口时，自动卸载已加载或正在加载的本地原生模型，释放显存与内存。
   const settingsChanges = yield* serverSettings.subscribeChanges;
   yield* settingsChanges.pipe(
     Stream.runForEach((next) =>
-      isCustomSpeechEndpointActive(next.speechCustomEndpoint) && model && !activeOperation
+      isCustomSpeechEndpointActive(next.speechCustomEndpoint) &&
+      (model || loading) &&
+      !activeOperation
         ? Effect.promise(() => unloadModel().catch(() => undefined)).pipe(
             Effect.andThen(cleanupTagger.release),
             Effect.uninterruptible,

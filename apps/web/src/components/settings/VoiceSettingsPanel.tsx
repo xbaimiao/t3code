@@ -24,6 +24,7 @@ import {
   AuthSettingsWriteScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import {
   DEFAULT_SERVER_SETTINGS,
   SpeechCustomEndpointUrl,
@@ -112,6 +113,7 @@ import {
   useEnvironmentProvidersIgnoringCheckedAt,
   useEnvironments,
 } from "../../state/environments";
+import { useServerConfigs } from "../../state/entities";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import {
@@ -863,6 +865,10 @@ function CustomSpeechEndpointRow({
     prepared.environmentId,
     (environmentSettings) => environmentSettings.speechCustomEndpoint,
   );
+  const serverConfigs = useServerConfigs();
+  const managedPolicy = serverConfigs.get(prepared.environmentId)?.managedPolicy;
+  const managedLocked =
+    managedPolicy !== undefined && isManagedSettingPath(managedPolicy, "speechCustomEndpoint");
   const canManage = useEnvironmentScope(prepared.environmentId, AuthProvidersManageScope);
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(prepared.environmentId);
 
@@ -893,10 +899,14 @@ function CustomSpeechEndpointRow({
     setValidationError(null);
   }
 
+  const controlsDisabled = !canManage || managedLocked || saving;
   const savedApiKeyConfigured =
     typeof saved.apiKey === "string" ? saved.apiKey.length > 0 : Boolean(saved.apiKey);
-  const savedActive =
-    saved.enabled && saved.baseUrl.trim().length > 0 && saved.model.trim().length > 0;
+  const hasSavedEndpoint =
+    saved.baseUrl.trim().length > 0 &&
+    isValidSpeechCustomEndpointUrl(saved.baseUrl.trim()) &&
+    saved.model.trim().length > 0;
+  const savedActive = saved.enabled && hasSavedEndpoint;
 
   const commitPatch = (
     patch: NonNullable<ServerSettingsPatch["speechCustomEndpoint"]>,
@@ -928,9 +938,16 @@ function CustomSpeechEndpointRow({
   };
 
   const handleToggle = (checked: boolean) => {
+    if (controlsDisabled) return;
     setValidationError(null);
     if (checked) {
       setEnabled(true);
+      // 已保存有效地址和模型时，重新开启开关对称地立即持久化 enabled: true。
+      if (!saved.enabled && hasSavedEndpoint) {
+        commitPatch({ enabled: true }, gt`Custom transcription endpoint enabled`, () =>
+          setEnabled(false),
+        );
+      }
       return;
     }
     setEnabled(false);
@@ -942,6 +959,7 @@ function CustomSpeechEndpointRow({
   };
 
   const handleSave = () => {
+    if (controlsDisabled) return;
     const trimmedUrl = baseUrl.trim();
     const trimmedModel = model.trim();
     if (!trimmedUrl) {
@@ -977,13 +995,14 @@ function CustomSpeechEndpointRow({
   return (
     <SettingsRow
       {...setting("speech-custom-endpoint")}
+      settingKeys={["speechCustomEndpoint"]}
       title={gt`Custom transcription endpoint`}
       description={gt`Use your own OpenAI-compatible transcription API on this environment instead of downloading a local model.`}
       control={
         <Switch
           aria-label={gt`Use custom OpenAI-compatible endpoint`}
           checked={enabled}
-          disabled={!canManage || saving}
+          disabled={controlsDisabled}
           onCheckedChange={handleToggle}
         />
       }
@@ -1003,7 +1022,7 @@ function CustomSpeechEndpointRow({
               dir="ltr"
               value={baseUrl}
               maxLength={2048}
-              disabled={!canManage || saving}
+              disabled={controlsDisabled}
               placeholder="http://127.0.0.1:11435/v1/audio/transcriptions"
               onChange={(event) => {
                 setBaseUrl(event.target.value);
@@ -1021,7 +1040,7 @@ function CustomSpeechEndpointRow({
               dir="ltr"
               value={model}
               maxLength={160}
-              disabled={!canManage || saving}
+              disabled={controlsDisabled}
               placeholder="frozenlab/qwen3-asr:0.6b"
               onChange={(event) => {
                 setModel(event.target.value);
@@ -1037,7 +1056,7 @@ function CustomSpeechEndpointRow({
                   id={apiKeyInputId}
                   value={apiKeyDraft}
                   configured={savedApiKeyConfigured && !clearApiKey}
-                  disabled={!canManage || saving}
+                  disabled={controlsDisabled}
                   maxLength={4096}
                   placeholder={gt`Optional`}
                   onChange={(event) => {
@@ -1052,7 +1071,7 @@ function CustomSpeechEndpointRow({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!canManage || saving}
+                  disabled={controlsDisabled}
                   onClick={() => setClearApiKey(true)}
                 >
                   <T>Clear key</T>
@@ -1066,14 +1085,14 @@ function CustomSpeechEndpointRow({
             </p>
           ) : null}
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" size="sm" disabled={!canManage || saving}>
+            <Button type="submit" size="sm" disabled={controlsDisabled}>
               {saving ? gt`Saving…` : gt`Save endpoint`}
             </Button>
             {savedActive ? (
               <span className="text-xs text-muted-foreground">
                 {gt`Active: ${{ model: saved.model }}`}
               </span>
-            ) : !canManage ? (
+            ) : !canManage && !managedLocked ? (
               <span className="text-xs text-muted-foreground">
                 {gt`Requires provider management permission on this environment.`}
               </span>

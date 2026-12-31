@@ -123,6 +123,7 @@ export const invalidateSettingsSecrets = Effect.fn("SettingsSecrets.invalidate")
       | "easDeviceHosts"
       | "simlockDeviceHosts"
       | "cloudSpeechCredentials"
+      | "speechCustomEndpoint"
     >,
     E
   >,
@@ -136,6 +137,9 @@ export const invalidateSettingsSecrets = Effect.fn("SettingsSecrets.invalidate")
       ),
       ...collectDeviceHostSecretReferences(current),
       ...Object.values(current.cloudSpeechCredentials).filter(isSecretReference),
+      ...(isSecretReference(current.speechCustomEndpoint.apiKey)
+        ? [current.speechCustomEndpoint.apiKey]
+        : []),
     ]),
     Effect.orElseSucceed(() => undefined),
   );

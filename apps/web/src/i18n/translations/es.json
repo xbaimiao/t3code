@@ -11365,6 +11365,7 @@
   "d3b8e536205dde84": "Modelo para limpiar las transcripciones, como uno más barato o más rápido. Si está desactivado, se usa el modelo de generación de texto configurado para este entorno.",
   "cb68cc443bde7c35": "Usar un modelo de limpieza distinto",
   "75449ad90d0c0de2": "No se pudieron cargar los modelos de transcripción",
+  "550c27bbb9fbb3af": "Punto de conexión de transcripción personalizado activado",
   "85629afc3a305bfd": "Punto de conexión de transcripción personalizado desactivado",
   "debab39c8374818b": "Introduce una URL de punto de conexión.",
   "f01b5614bede4a3f": "Introduce una URL http:// o https:// válida sin credenciales, parámetros de consulta ni fragmentos.",

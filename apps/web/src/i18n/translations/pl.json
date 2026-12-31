@@ -12048,6 +12048,7 @@
   "d3b8e536205dde84": "Model do czyszczenia transkrypcji, na przykład tańszy lub szybszy. Gdy wyłączone, używany jest model generowania tekstu skonfigurowany dla tego środowiska.",
   "cb68cc443bde7c35": "Użyj osobnego modelu czyszczenia",
   "75449ad90d0c0de2": "Nie udało się wczytać modeli transkrypcji",
+  "550c27bbb9fbb3af": "Włączono własny punkt końcowy transkrypcji",
   "85629afc3a305bfd": "Wyłączono własny punkt końcowy transkrypcji",
   "debab39c8374818b": "Wpisz adres URL punktu końcowego.",
   "f01b5614bede4a3f": "Wpisz prawidłowy adres URL http:// lub https:// bez danych uwierzytelniających, parametrów zapytania i fragmentów.",

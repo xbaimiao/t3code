@@ -45,6 +45,24 @@ import { VoiceTranscriptionError } from "./transcription.ts";
 const INFERENCE_OR_DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
 const isEnvironmentInternalError = Schema.is(EnvironmentInternalError);
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
+
+/** 从直接错误或鉴权包装错误中提取服务端返回的安全内部错误说明。 */
+const environmentInternalErrorDetail = (error: unknown): string | undefined => {
+  const direct = isEnvironmentInternalError(error) ? error.detail?.trim() : undefined;
+  if (direct) return direct;
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    error._tag === "RemoteEnvironmentAuthFetchError" &&
+    "cause" in error &&
+    isEnvironmentInternalError(error.cause)
+  ) {
+    const wrapped = error.cause.detail?.trim();
+    return wrapped || undefined;
+  }
+  return undefined;
+};
 const isCloudSpeechError = Schema.is(CloudSpeechError);
 const isSpeechSynthesisError = Schema.is(SpeechSynthesisError);
 const isOpenRouterSignInError = Schema.is(OpenRouterSignInError);
@@ -349,7 +367,18 @@ export const transcribeEnvironmentPcm = (
         headers,
         payload: encodeSpeechPcmRequest(uploadableAudio(prepared, pcm), options),
       }),
-  });
+  }).pipe(
+    // 透传服务端安全错误细节，防止客户端将其吞为泛化转写失败提示。
+    Effect.mapError((error) => {
+      const detail = environmentInternalErrorDetail(error);
+      return detail !== undefined
+        ? new VoiceTranscriptionError({
+            code: "transcription-failed",
+            message: detail,
+          })
+        : error;
+    }),
+  );
 
 /** Sends the transcript and draft context to a provider on `prepared`; a separate opt-in. */
 export const postProcessEnvironmentTranscript = (

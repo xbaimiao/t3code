@@ -11428,6 +11428,7 @@
   "d3b8e536205dde84": "Modèle pour le nettoyage des transcriptions, par exemple un modèle moins cher ou plus rapide. Désactivé, le modèle de génération de texte configuré pour cet environnement est utilisé.",
   "cb68cc443bde7c35": "Utiliser un modèle de nettoyage distinct",
   "75449ad90d0c0de2": "Impossible de charger les modèles de transcription",
+  "550c27bbb9fbb3af": "Point de terminaison de transcription personnalisé activé",
   "85629afc3a305bfd": "Point de terminaison de transcription personnalisé désactivé",
   "debab39c8374818b": "Saisissez une URL de point de terminaison.",
   "f01b5614bede4a3f": "Saisissez une URL http:// ou https:// valide sans identifiants, paramètres de requête ni fragments.",

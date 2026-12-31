@@ -322,3 +322,40 @@ describe("speechModelDownloadErrorDetail", () => {
     }),
   );
 });
+
+describe("transcribeEnvironmentPcm", () => {
+  it.effect(
+    "wraps EnvironmentInternalError detail into VoiceTranscriptionError so custom endpoint errors reach the UI",
+    () =>
+      Effect.gen(function* () {
+        const detail = "Could not reach the custom transcription endpoint (ECONNREFUSED).";
+        const error = yield* Effect.flip(
+          transcribeEnvironmentPcm(
+            SPEECH_PREPARED,
+            new Uint8Array(new Float32Array([0.1, -0.1]).buffer),
+            DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+            () => true,
+          ).pipe(
+            Effect.provide(
+              RpcHttp.layerRemoteHttpClient(() =>
+                Promise.resolve(
+                  Response.json(
+                    {
+                      _tag: "EnvironmentInternalError",
+                      code: "internal_error",
+                      reason: "internal_error",
+                      detail,
+                      traceId: "trace-custom-1",
+                    },
+                    { status: 500 },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(error._tag).toBe("VoiceTranscriptionError");
+        expect(error.message).toBe(detail);
+      }),
+  );
+});

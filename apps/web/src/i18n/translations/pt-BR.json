@@ -11327,6 +11327,7 @@
   "d3b8e536205dde84": "Modelo para a limpeza da transcrição, como um mais barato ou mais rápido. Quando desativado, usa o modelo de geração de texto configurado para este ambiente.",
   "cb68cc443bde7c35": "Usar um modelo de limpeza separado",
   "75449ad90d0c0de2": "Não foi possível carregar os modelos de transcrição",
+  "550c27bbb9fbb3af": "Endpoint de transcrição personalizado ativado",
   "85629afc3a305bfd": "Endpoint de transcrição personalizado desativado",
   "debab39c8374818b": "Informe uma URL de endpoint.",
   "f01b5614bede4a3f": "Informe uma URL http:// ou https:// válida sem credenciais, parâmetros de consulta ou fragmentos.",

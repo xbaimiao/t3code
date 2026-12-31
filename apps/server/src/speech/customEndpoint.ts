@@ -242,12 +242,15 @@ export const transcribeWithCustomEndpoint = Effect.fn("SpeechCustomEndpoint.tran
     );
 
     if (response.status === 401 || response.status === 403) {
+      // 非 2xx 响应先安全排空响应体再返回错误，避免底层 HTTP 连接句柄延迟释放。
+      yield* response.text.pipe(Effect.timeout("2 seconds"), Effect.ignore);
       return yield* new CustomSpeechEndpointError({
         reason: "rejected-key",
         status: response.status,
       });
     }
     if (response.status < 200 || response.status >= 300) {
+      yield* response.text.pipe(Effect.timeout("2 seconds"), Effect.ignore);
       return yield* new CustomSpeechEndpointError({
         reason: "http-status",
         status: response.status,
